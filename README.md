@@ -4,7 +4,7 @@
 
 [Polski](README_pl.md) · **English** · [简体中文](README_zh.md)
 
-# [TVP Live IPTV 📺](https://trfny.com/tv/)
+# [TVP Live IPTV 📺](https://bartek.lol/tv/)
 
 ---
 
