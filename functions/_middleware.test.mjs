@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { onRequest } from "./_middleware.ts";
 
-const canonical = "https://travny.pages.dev";
+const canonical = "https://bartek.travny.workers.dev";
 
 function context(url, next = () => Promise.resolve(new Response("original"))) {
   return { request: new Request(url), next };

@@ -1,7 +1,7 @@
 // Legacy Pages host for the TRAVNY hub, built in trvny/trvny/pages.
-// Permanent, path- and query-preserving redirect to the durable Pages domain.
+// Permanent, path- and query-preserving redirect to the durable Worker domain.
 // Keep this alias for existing links while it remains available.
-const CANONICAL_HOST = "travny.pages.dev";
+const CANONICAL_HOST = "bartek.travny.workers.dev";
 
 interface RedirectContext {
   request: Request;
