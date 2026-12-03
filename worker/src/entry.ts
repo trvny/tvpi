@@ -61,7 +61,7 @@ const WORKER_INDEX_MD = `# TVPI streaming Worker
 > Stable M3U and HLS entry points for the TVP channels exposed by TRAVNY.
 
 - [Combined playlist](${WORKER_ORIGIN}/playlist.m3u)
-- [Human TV page](https://bartek.lol/tv/)
+- [Human TV page](https://bartek.travny.workers.dev/tv/)
 - [Concise LLM guide](${WORKER_ORIGIN}/llms.txt)
 - [Full LLM guide](${WORKER_ORIGIN}/llms-full.txt)
 - [Source](https://github.com/trvny/tvpi/tree/main/worker)
@@ -76,7 +76,7 @@ const WORKER_LLMS = `# TVPI streaming Worker
 
 - [Worker overview](${WORKER_ORIGIN}/index.md): Markdown description of the Worker.
 - [Combined playlist](${WORKER_ORIGIN}/playlist.m3u): stable M3U containing all channel endpoints.
-- [Human TV page](https://bartek.lol/tv/index.md): Markdown page for the browser UI.
+- [Human TV page](https://bartek.travny.workers.dev/tv/index.md): Markdown page for the browser UI.
 - [Full LLM guide](${WORKER_ORIGIN}/llms-full.txt): complete Worker guide.
 - [Source](https://github.com/trvny/tvpi/tree/main/worker): implementation and deployment files.
 `;
@@ -98,7 +98,7 @@ TVP upstream signatures are short-lived. Clients should store the stable Worker 
 
 - [Combined playlist](${WORKER_ORIGIN}/playlist.m3u)
 - [Markdown Worker overview](${WORKER_ORIGIN}/index.md)
-- [Human TV page](https://bartek.lol/tv/index.md)
+- [Human TV page](https://bartek.travny.workers.dev/tv/index.md)
 - [Source](https://github.com/trvny/tvpi/tree/main/worker)
 
 ## Non-public operation
