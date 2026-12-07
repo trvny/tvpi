@@ -105,8 +105,7 @@ class PathRules(unittest.TestCase):
 
     def test_redirects_are_not_followed(self) -> None:
         handler = rr._NoRedirect()
-        result = handler.redirect_request(None, None, 302, "", {}, "https://x")
-        self.assertIsNone(result)
+        self.assertIsNone(handler.redirect_request(None, None, 302, "", {}, "x"))
 
 
 class Rewrite(unittest.TestCase):
