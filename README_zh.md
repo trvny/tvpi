@@ -3,7 +3,7 @@
 
 [Polski](README_pl.md) · [English](README.md) · **简体中文**
 
-# [TVP Live IPTV 📺](https://trfny.com/tv/)
+# [TVP Live IPTV 📺](https://bartek.lol/tv/)
 
 ---
 
@@ -22,7 +22,9 @@
 
 ## 用自己的家庭网络观看
 
-从[最新发布](https://github.com/trvny/tvpi/releases/tag/tvpi-latest)下载对应系统的软件包，在连接**波兰家庭网络**的电脑上运行：
+[![下载软件包](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E8%BD%AF%E4%BB%B6%E5%8C%85-238636?style=for-the-badge&logo=github&logoColor=white)](https://github.com/trvny/tvpi/releases/tag/tvpi-latest)
+
+下载对应系统的软件包，在连接**波兰家庭网络**的电脑上运行：
 
 1. **Windows x64：** 解压 `tvpi-windows-x64.zip`，双击 `tvpi.exe`（首次运行时 SmartScreen 选择“更多信息” -> “仍要运行”，然后允许网络访问）。**Linux x64/arm64**（需要 glibc 2.35+，例如 Ubuntu 22.04+）：解压压缩包，运行 `./tvpi`。
 2. 浏览器会打开一个包含链接的页面（页面会自动刷新，公共链接几秒后出现）；在 VLC、Kodi 或其他接受播放列表地址的 IPTV 应用中打开其中的 `playlist.m3u`。

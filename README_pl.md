@@ -3,7 +3,7 @@
 
 **Polski** · [English](README.md) · [简体中文](README_zh.md)
 
-# [TVP Live IPTV 📺](https://trfny.com/tv/)
+# [TVP Live IPTV 📺](https://bartek.lol/tv/)
 
 ---
 
@@ -42,9 +42,9 @@
 
 ## Oglądanie z własnego łącza domowego
 
-Pobierz paczkę dla swojego systemu z
-[najnowszego wydania](https://github.com/trvny/tvpi/releases/tag/tvpi-latest)
-i uruchom ją na komputerze podłączonym do **polskiego łącza domowego**:
+[![Pobierz paczki](https://img.shields.io/badge/Pobierz%20paczki-238636?style=for-the-badge&logo=github&logoColor=white)](https://github.com/trvny/tvpi/releases/tag/tvpi-latest)
+
+Pobierz paczkę dla swojego systemu i uruchom ją na komputerze podłączonym do **polskiego łącza domowego**:
 
 1. **Windows x64:** rozpakuj `tvpi-windows-x64.zip` i kliknij dwa razy
    `tvpi.exe` (za pierwszym razem SmartScreen: „Więcej informacji” ->

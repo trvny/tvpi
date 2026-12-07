@@ -43,9 +43,9 @@
 
 ## Watch from your own home connection
 
-Download the package for your system from the
-[latest release](https://github.com/trvny/tvpi/releases/tag/tvpi-latest) and
-start it on a computer on a **Polish home connection**:
+[![Download packages](https://img.shields.io/badge/Download%20packages-238636?style=for-the-badge&logo=github&logoColor=white)](https://github.com/trvny/tvpi/releases/tag/tvpi-latest)
+
+Download the package for your system and start it on a computer on a **Polish home connection**:
 
 1. **Windows x64:** extract `tvpi-windows-x64.zip`, double-click `tvpi.exe`
    (first start: SmartScreen "More info" -> "Run anyway", then allow network
