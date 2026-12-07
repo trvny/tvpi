@@ -137,6 +137,14 @@ class Server(unittest.TestCase):
         with self.assertRaises(OSError):
             rr.RelayServer(first.server_address, cast(Any, rr.RelayHandler))
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows port sharing")
+    def test_reuseaddr_listener_cannot_take_a_running_relays_port(self) -> None:
+        first = rr.RelayServer(("127.0.0.1", 0), cast(Any, rr.RelayHandler))
+        self.addCleanup(first.server_close)
+        with self.assertRaises(OSError):
+            # What an older relay build (plain HTTPServer) would do.
+            ThreadingHTTPServer(first.server_address, cast(Any, rr.RelayHandler))
+
 
 class Rewrite(unittest.TestCase):
     def test_master_has_no_tokens_and_absolute_urls(self) -> None:

@@ -33,6 +33,7 @@ import http.client
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -485,10 +486,17 @@ class RelayHandler(BaseHTTPRequestHandler):
 
 
 class RelayServer(ThreadingHTTPServer):
-    # HTTPServer sets SO_REUSEADDR, which on Windows lets a second relay bind the same
-    # port and silently share it with a stale one. Fail the bind instead.
-    allow_reuse_address = False
+    # On Windows SO_REUSEADDR lets a second relay (even an older build that sets it)
+    # bind the same port and silently share it. Claim it exclusively there instead.
+    # Elsewhere keep SO_REUSEADDR: it only allows rebinding past TIME_WAIT on restart.
+    allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
 
 
 def main() -> int:
