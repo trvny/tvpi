@@ -492,9 +492,20 @@ class Handler(RelayServerCase):
                 segment = "/tvpinfo/p/segments/1/video-2/seg_1.m4s"
                 self.assertEqual(self.get(segment)[0], 503)
                 self.assertEqual(self.opener.urls, [])
-                # Playlists (and extensionless URLs) never wait on segment slots.
+                # Playlists (and extensionless ones) never wait on segment slots.
                 self.assertEqual(self.get("/tvpinfo/p/video-2.m3u8")[0], 200)
-                self.assertNotEqual(self.get("/tvpinfo/p/video-2")[0], 503)
+                playlist = FakeResponse(MEDIA.encode(), "application/vnd.apple.mpegurl")
+                with mock.patch.object(self.opener, "open", return_value=playlist):
+                    status, _, body = self.get("/tvpinfo/p/video-2")
+                self.assertEqual(status, 200)
+                self.assertIn(b"#EXTM3U", body)
+                # Extensionless media moves to the (full) segment pool: 503, and
+                # the playlist slot is handed back.
+                self.assertEqual(self.get("/tvpinfo/p/segments/1/seg")[0], 503)
+                for _ in range(rr.PLAYLIST_SLOTS):
+                    self.assertTrue(self.relay.playlist_slots.acquire(timeout=1))
+                for _ in range(rr.PLAYLIST_SLOTS):
+                    self.relay.playlist_slots.release()
         finally:
             for _ in range(2):
                 self.relay.slots.release()

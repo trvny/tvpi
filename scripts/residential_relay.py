@@ -126,6 +126,11 @@ def source_tag(base: str) -> str:
     return hashlib.sha256(source.encode()).hexdigest()[:8]
 
 
+def is_playlist(url: str, content_type: str) -> bool:
+    path = urllib.parse.urlsplit(url).path.lower()
+    return path.endswith(".m3u8") or "mpegurl" in content_type.lower()
+
+
 def directory_of(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     path = parsed.path.rsplit("/", 1)[0] + "/"
@@ -643,6 +648,17 @@ class RelayHandler(BaseHTTPRequestHandler):
                 # From the base this response actually came from (after any retry).
                 cache_tag = source_tag(base)
                 with res:
+                    content_type = res.headers.get("Content-Type", "")
+                    if slots is relay.playlist_slots and not is_playlist(
+                        upstream, content_type
+                    ):
+                        # Unlisted suffix turned out to be media: move it to the
+                        # segment pool so playlist slots stay free.
+                        if not relay.slots.acquire(timeout=SLOT_WAIT_SECONDS):
+                            self._text(503, "relay busy\n", head)
+                            return
+                        relay.playlist_slots.release()
+                        slots = relay.slots
                     self._relay_response(
                         channel.slug,
                         base,
@@ -672,8 +688,7 @@ class RelayHandler(BaseHTTPRequestHandler):
     ) -> None:
         """`tag_matches`: the request's `?s=` names the source that sent these bytes."""
         content_type = res.headers.get("Content-Type", "application/octet-stream")
-        path = urllib.parse.urlsplit(upstream).path.lower()
-        if path.endswith(".m3u8") or "mpegurl" in content_type.lower():
+        if is_playlist(upstream, content_type):
             try:
                 body = res.read(PLAYLIST_LIMIT_BYTES + 1)
             except (OSError, http.client.HTTPException) as exc:
