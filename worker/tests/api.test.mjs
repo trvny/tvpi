@@ -100,7 +100,9 @@ test("healthy relay: .m3u8 redirects there, .m3u points at the stable .m3u8", as
   const relay = "https://relay-up.example";
   const { env, calls } = environment();
   env.RELAY_ORIGIN = relay + "/";
-  await withFetch(async () => new Response("ok"), async (fetches) => {
+  const playlist = () =>
+    new Response(null, { headers: { "content-type": "application/vnd.apple.mpegurl" } });
+  await withFetch(async () => playlist(), async (fetches) => {
     const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
     assert.equal(hls.status, 302);
     assert.equal(hls.headers.get("location"), relay + "/tvp1.m3u8");
@@ -132,13 +134,23 @@ test("unknown slug never consults the relay", async () => {
   });
 });
 
-test("relay down, timing out or unset: existing pushed-manifest path", async () => {
-  for (const relay of ["https://relay-down.example", "https://relay-timeout.example", ""]) {
+test("relay down, timing out, not a playlist or unset: existing pushed-manifest path", async () => {
+  const relays = [
+    "https://relay-down.example",
+    "https://relay-timeout.example",
+    "https://relay-html.example",
+    "",
+  ];
+  for (const relay of relays) {
     const { env } = environment();
     if (relay) env.RELAY_ORIGIN = relay;
     await withFetch(async (url) => {
-      if (new URL(url).hostname === "relay-timeout.example") {
+      const host = new URL(url).hostname;
+      if (host === "relay-timeout.example") {
         throw new DOMException("timeout", "TimeoutError");
+      }
+      if (host === "relay-html.example") {
+        return new Response("<html>sign in</html>", { headers: { "content-type": "text/html" } });
       }
       return new Response("down", { status: 502 });
     }, async (fetches) => {

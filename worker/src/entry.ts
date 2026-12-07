@@ -197,7 +197,7 @@ async function syncManifest(env: Env, slug: string, manifest: string | null): Pr
 // pushed-manifest fallback), cached per isolate.
 const RELAY_HEALTH_TTL_MS = 30_000;
 const RELAY_HEALTH_TIMEOUT_MS = 3_000;
-const CHANNEL_SLUGS = new Set(CHANNELS.map((ch) => ch.slug));
+const RELAY_DOWN_TTL_MS = 10_000; // a warming relay gets retried sooner than a healthy one
 const relayHealth = new Map<string, { up: boolean; until: number }>();
 
 async function healthyRelay(env: Env, slug: string): Promise<string | null> {
@@ -212,11 +212,14 @@ async function healthyRelay(env: Env, slug: string): Promise<string | null> {
       method: "HEAD",
       signal: AbortSignal.timeout(RELAY_HEALTH_TIMEOUT_MS),
     });
-    up = res.ok;
+    // Only the relay's playlist handler counts: an HTML page from the tunnel or a sign-in
+    // redirect target must not divert viewers away from the pushed manifest.
+    up = res.ok && (res.headers.get("content-type") ?? "").includes("mpegurl");
   } catch {
     up = false;
   }
-  relayHealth.set(key, { up, until: Date.now() + RELAY_HEALTH_TTL_MS });
+  const ttl = up ? RELAY_HEALTH_TTL_MS : RELAY_DOWN_TTL_MS;
+  relayHealth.set(key, { up, until: Date.now() + ttl });
   return up ? origin : null;
 }
 
@@ -235,8 +238,8 @@ function relayRedirect(relay: string, slug: string): Response {
 
 // Nested per-channel playlist pointing at this Worker's stable .m3u8, so it never embeds a
 // signed upstream URL while the relay is up.
-function relayChannelPlaylist(origin: string, slug: string): Response {
-  const ch = CHANNELS.find((c) => c.slug === slug)!;
+function relayChannelPlaylist(origin: string, ch: (typeof CHANNELS)[number]): Response {
+  const slug = ch.slug;
   const body = [
     "#EXTM3U",
     `#EXTINF:-1 tvg-id="${ch.id}" tvg-name="${ch.name}" tvg-logo="${ch.logo}" group-title="${ch.group}",${ch.name}`,
@@ -355,11 +358,12 @@ export default {
     const isRead = request.method === "GET" || request.method === "HEAD";
     if (isRead && /^\/[a-z0-9]+\.m3u8?$/.test(path)) {
       const slug = path.slice(1).replace(/\.m3u8?$/, "");
-      const relay = CHANNEL_SLUGS.has(slug) ? await healthyRelay(env, slug) : null;
-      if (relay) {
+      const channel = CHANNELS.find((ch) => ch.slug === slug);
+      const relay = channel ? await healthyRelay(env, slug) : null;
+      if (channel && relay) {
         const stream = path.endsWith(".m3u8")
           ? relayRedirect(relay, slug)
-          : relayChannelPlaylist(url.origin, slug);
+          : relayChannelPlaylist(url.origin, channel);
         const response = withStreamDiscovery(stream);
         return request.method === "HEAD"
           ? new Response(null, { status: response.status, headers: response.headers })

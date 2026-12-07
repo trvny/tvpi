@@ -8,6 +8,7 @@ import io
 import os
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -143,6 +144,19 @@ class Rewrite(unittest.TestCase):
         )
         self.assertEqual(resolver.calls, [None, 3])  # source index stays sticky
 
+    def test_expired_cache_refreshes_in_background(self) -> None:
+        relay, resolver = make_relay([BASE_A, BASE_B])
+        channel = relay.channels["tvpinfo"]
+        resolved(channel)
+        channel.resolved_at -= rr.RESOLVE_TTL_SECONDS + 1
+        self.assertEqual(resolved(channel)[0], BASE_A)  # served without waiting
+        for _ in range(100):
+            if channel.base == BASE_B:
+                break
+            time.sleep(0.01)
+        self.assertEqual(resolved(channel)[0], BASE_B)
+        self.assertEqual(len(resolver.calls), 2)
+
     def test_bare_media_playlist_source_is_refused(self) -> None:
         def media_only(_channel_id: str, _preferred: int | None):
             return BASE_A + "video-2.m3u8", MEDIA, 1
@@ -272,6 +286,8 @@ class FailedRefresh(Handler):
         self.assertEqual(status, 403)
         self.assertEqual(self.opener.urls, [BASE_A + "video-2.m3u8"])
         self.assertEqual(len(self.resolver.calls), 2)
+        # The rejected token is no longer advertised: master (and the Worker probe) 502.
+        self.assertEqual(self.get("/tvpinfo.m3u8")[0], 502)
 
     def test_segment_streamed(self) -> None:
         self.skipTest("covered by Handler")

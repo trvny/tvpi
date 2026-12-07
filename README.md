@@ -12,8 +12,9 @@
 >
 > **The Worker URLs below play for anyone only while the maintainer's laptop
 > runs the [relay](#relay)**, and only for a few viewers at a time (it streams
-> through one home upload). When the laptop is off, they fall back to the
-> pusher's manifests, which have only played from the pusher's own connection;
+> through one home upload). When the laptop is off, the pusher stops too and
+> the Worker takes its normal path (the last pushed manifest for up to 15 min,
+> then the fallback chain); that has only played from the pusher's own connection;
 > the one test from a different network (the maintainer's phone) did not play.
 >
 > - TVP returns `GEOIP_FILTER_FAILED` (403) to non-Polish infrastructure, so
@@ -133,8 +134,8 @@ upstream redirects aren't followed. Expose it with a tunnel (the maintainer
 uses Cloudflare Tunnel) and store its public origin in the Worker secret
 `RELAY_ORIGIN`. While the relay serves a channel (`HEAD
 <RELAY_ORIGIN>/<slug>.m3u8`, checked at most every 30 s), the Worker
-redirects `/<slug>.m3u8` (GET and HEAD) to the relay; otherwise it serves
-the pushed manifest as before. Concurrent upstream transfers are capped
+redirects `/<slug>.m3u8` (GET and HEAD) to the relay; otherwise it takes the
+normal path (a fresh pushed manifest, then the fallback chain). Concurrent upstream transfers are capped
 (`TVPI_RELAY_MAX_STREAMS`, default 12 ≈ 4–6 viewers); each viewer costs
 roughly 2.5–5.5 Mb/s of upload.
 

@@ -51,6 +51,7 @@ from residential_push import (
 )
 
 RESOLVE_TTL_SECONDS = 5 * 60
+REFRESH_RETRY_SECONDS = 30
 ALIAS_TTL_SECONDS = 30 * 60
 PLAYLIST_LIMIT_BYTES = 2 * 1024 * 1024
 CHUNK_BYTES = 64 * 1024
@@ -129,48 +130,80 @@ class Channel:
         self.slug = slug
         self.channel_id = channel_id
         self._resolver = resolver
-        self._lock = threading.Lock()
+        self._state_lock = threading.Lock()  # guards fields below; never held on I/O
+        self._refresh_lock = threading.Lock()  # one resolver call at a time
         self.source_index: int | None = None
         self.base: str | None = None
         self.master: str | None = None
         self.resolved_at = 0.0
 
     def _current(self) -> tuple[str, str] | None:
-        if self.base is None or self.master is None:
-            return None
-        return self.base, self.master
+        with self._state_lock:
+            if self.base is None or self.master is None:
+                return None
+            return self.base, self.master
 
     def resolve(self, stale_base: str | None = None) -> tuple[str, str] | None:
         """Return (tokenized base directory, normalized master).
 
-        Refreshes when the cache is older than RESOLVE_TTL_SECONDS, or when the
-        caller saw `stale_base` fail and nobody has replaced it in the meantime.
+        A cached result past RESOLVE_TTL_SECONDS is still returned while one
+        background refresh runs, so probes and segments never wait on the TVP API.
+        Callers block only when nothing is cached, or when they saw `stale_base`
+        fail (403/410) and nobody has replaced it yet.
         """
-        with self._lock:
+        current = self._current()
+        if current and stale_base is None:
+            with self._state_lock:
+                expired = time.monotonic() - self.resolved_at >= RESOLVE_TTL_SECONDS
+            if expired and self._refresh_lock.acquire(blocking=False):
+                threading.Thread(target=self._background_refresh, daemon=True).start()
+            return current
+        if current and current[0] != stale_base:
+            return current  # another request already refreshed it
+        with self._refresh_lock:
             current = self._current()
-            fresh = time.monotonic() - self.resolved_at < RESOLVE_TTL_SECONDS
-            if stale_base is not None and current and current[0] != stale_base:
-                return current  # another request already refreshed it
-            if current and fresh and stale_base is None:
-                return current
-            resolved = self._resolver(self.channel_id, self.source_index)
-            if not resolved:
-                return None if stale_base is not None else current
+            if current and current[0] != stale_base:
+                return current  # filled or refreshed while we waited
+            return self._refresh(drop_on_failure=stale_base is not None)
+
+    def _background_refresh(self) -> None:
+        try:
+            self._refresh(drop_on_failure=False)
+        finally:
+            self._refresh_lock.release()
+
+    def _refresh(self, drop_on_failure: bool) -> tuple[str, str] | None:
+        """Call the resolver; caller holds _refresh_lock."""
+        resolved = self._resolver(self.channel_id, self.source_index)
+        base: str | None = None
+        manifest, index = "", 0
+        if resolved:
             _, manifest, index = resolved
             # A bare media playlist would be cached as a frozen window; refuse it so
             # the Worker's channel probe fails and keeps the pushed-manifest path.
-            is_master = "#EXT-X-STREAM-INF" in manifest.upper()
-            base = manifest_base(manifest) if is_master else None
+            if "#EXT-X-STREAM-INF" in manifest.upper():
+                base = manifest_base(manifest)
             if not base or not allowed_upstream(base):
                 print(f"[{self.slug}] resolved source rejected", file=sys.stderr)
-                return None if stale_base is not None else current
+                base = None
+        with self._state_lock:
+            if base is None:
+                if drop_on_failure:
+                    # Upstream rejected this token: stop advertising it as playable.
+                    self.base = self.master = None
+                else:
+                    # Keep serving the cached token; retry after REFRESH_RETRY_SECONDS.
+                    self.resolved_at = (
+                        time.monotonic() - RESOLVE_TTL_SECONDS + REFRESH_RETRY_SECONDS
+                    )
+                return None
             # Sticky source: variants and segment numbering stay stable mid-session.
             self.source_index = index
             self.base = base
             self.master = manifest
             self.resolved_at = time.monotonic()
-            print(f"[{self.slug}] resolved source {index}", file=sys.stderr)
-            return base, manifest
+        print(f"[{self.slug}] resolved source {index}", file=sys.stderr)
+        return base, manifest
 
 
 class Relay:
@@ -434,8 +467,17 @@ def main() -> int:
     origin = os.environ.get("TVPI_RELAY_PUBLIC_ORIGIN", f"http://127.0.0.1:{port}")
     max_streams = int(os.environ.get("TVPI_RELAY_MAX_STREAMS", "12"))
 
-    RelayHandler.relay = Relay(origin, max_streams)
+    relay = Relay(origin, max_streams)
+    RelayHandler.relay = relay
     server = ThreadingHTTPServer((host, port), RelayHandler)
+
+    def warm_up() -> None:
+        # Resolve every channel up front: the Worker's per-channel probe has only a
+        # few seconds, a cold TVP resolution can take longer.
+        for channel in relay.channels.values():
+            channel.resolve()
+
+    threading.Thread(target=warm_up, daemon=True).start()
     server.daemon_threads = True
     print(
         f"relay on {host}:{port}, public {origin}, max {max_streams} streams",

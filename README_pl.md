@@ -11,8 +11,9 @@
 >
 > **Adresy Workera poniżej grają u każdego tylko wtedy, gdy laptop opiekuna
 > uruchamia [relay](#relay)**, i tylko dla kilku widzów naraz (całość idzie
-> przez jeden domowy upload). Gdy laptop jest wyłączony, Worker wraca do
-> manifestów z pushera, które działały wyłącznie z łącza pushera; jedyny test
+> przez jeden domowy upload). Gdy laptop jest wyłączony, pusher też stoi, a
+> Worker idzie zwykłą ścieżką (ostatni wysłany manifest przez maks. 15 min,
+> potem łańcuch fallbacków); to działało wyłącznie z łącza pushera; jedyny test
 > z innej sieci (telefon opiekuna) nie zagrał.
 >
 > - TVP zwraca `GEOIP_FILTER_FAILED` (403) dla infrastruktury spoza Polski, więc
@@ -134,8 +135,8 @@ wystawia się tunelem (opiekun używa Cloudflare Tunnel), a jego publiczny
 adres trafia do sekretu Workera `RELAY_ORIGIN`. Dopóki
 relay obsługuje dany kanał (`HEAD <RELAY_ORIGIN>/<slug>.m3u8`, sprawdzane
 najwyżej co 30 s), Worker przekierowuje `/<slug>.m3u8` (GET i HEAD) do
-relaya; w przeciwnym razie podaje wysłany
-manifest jak dotąd. Liczba równoległych pobrań jest ograniczona
+relaya; w przeciwnym razie idzie zwykłą ścieżką (świeży wysłany manifest,
+potem łańcuch fallbacków). Liczba równoległych pobrań jest ograniczona
 (`TVPI_RELAY_MAX_STREAMS`, domyślnie 12 ≈ 4–6 widzów); każdy widz to około
 2,5–5,5 Mb/s uploadu.
 
