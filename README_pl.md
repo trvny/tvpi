@@ -137,9 +137,14 @@ kanał (`HEAD <RELAY_ORIGIN>/<slug>.m3u8`; każdy isolate pamięta sukces przez
 30 s, porażkę przez 10 s), Worker przekierowuje `/<slug>.m3u8` (GET i HEAD)
 do relaya. W przeciwnym razie idzie zwykłą ścieżką: świeży wysłany manifest
 (tylko GET), potem łańcuch fallbacków, w którym odtwarzacze znów pobierają
-adresy TVP bezpośrednio. Liczba równoległych pobrań jest ograniczona
-(`TVPI_RELAY_MAX_STREAMS`, domyślnie 12 ≈ 4–6 widzów); każdy widz to około
-2,5–5,5 Mb/s uploadu.
+adresy TVP bezpośrednio. Każdy widz to około
+2,5–5,5 Mb/s uploadu. `TVPI_RELAY_MAX_MBPS` ogranicza łączny strumień do
+wszystkich widzów (domyślnie bez limitu); odtwarzacze schodzą wtedy na niższą
+jakość, zamiast zapychać domowe łącze. `TVPI_RELAY_MAX_VARIANT_KBPS` ukrywa
+warianty powyżej danego bitrate (domyślnie wszystkie), a
+`TVPI_RELAY_MAX_STREAMS` ogranicza równoległe pobrania (domyślnie 24).
+Segmenty idą z `Cache-Control: public, max-age=600`, więc reguła cache CDN na
+hoście tunelu (wszystko poza `.m3u8`) obsługuje powtórki bez domowego uploadu.
 
 ## Konfiguracja
 

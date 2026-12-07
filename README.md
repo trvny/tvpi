@@ -136,9 +136,14 @@ origin in the Worker secret `RELAY_ORIGIN`. While the relay serves a channel
 failure for 10 s), the Worker redirects `/<slug>.m3u8` (GET and HEAD) to the
 relay. Otherwise it takes the normal path: a fresh pushed manifest (GET only),
 then the fallback chain, where players fetch TVP URLs directly again.
-Concurrent upstream transfers are capped
-(`TVPI_RELAY_MAX_STREAMS`, default 12 ≈ 4–6 viewers); each viewer costs
-roughly 2.5–5.5 Mb/s of upload.
+Each viewer costs roughly 2.5–5.5 Mb/s of upload.
+`TVPI_RELAY_MAX_MBPS` caps the media sent to all viewers together (default:
+no cap); players then drop to a lower quality instead of saturating the home
+line. `TVPI_RELAY_MAX_VARIANT_KBPS` hides variants above a bitrate (default:
+all), and `TVPI_RELAY_MAX_STREAMS` caps concurrent upstream transfers
+(default 24). Segments are sent with `Cache-Control: public, max-age=600`, so
+a CDN Cache Rule on the tunnel hostname (everything except `.m3u8`) serves
+repeats without touching the home upload.
 
 ## Setup
 

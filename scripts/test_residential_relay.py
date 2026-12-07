@@ -4,6 +4,7 @@ Run: python -m unittest scripts/test_residential_relay.py
 """
 from __future__ import annotations
 
+import gzip
 import io
 import os
 import sys
@@ -146,7 +147,78 @@ class Server(unittest.TestCase):
             ThreadingHTTPServer(first.server_address, cast(Any, rr.RelayHandler))
 
 
+class Egress(unittest.TestCase):
+    def test_limiter_paces_to_rate(self) -> None:
+        limiter = rr.EgressLimiter(200_000, burst_seconds=0.1)  # 200 kB/s, 20 kB burst
+        start = time.monotonic()
+        for _ in range(4):
+            limiter.take(rr.CHUNK_BYTES)
+        elapsed = time.monotonic() - start
+        # 256 kB minus the 64 kB minimum burst at 200 kB/s.
+        expected = (4 * rr.CHUNK_BYTES - rr.CHUNK_BYTES) / 200_000
+        self.assertGreater(elapsed, expected * 0.8)
+        self.assertLess(elapsed, expected * 1.5 + 0.2)
+
+    def test_limiter_shares_rate_between_threads(self) -> None:
+        limiter = rr.EgressLimiter(400_000, burst_seconds=0.1)
+        start = time.monotonic()
+
+        def send() -> None:
+            for _ in range(5):
+                limiter.take(40_000)
+
+        threads = [threading.Thread(target=send) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        elapsed = time.monotonic() - start
+        expected = (4 * 5 * 40_000 - rr.CHUNK_BYTES) / 400_000
+        self.assertGreater(elapsed, expected * 0.8)
+
+    def test_unlimited_never_sleeps(self) -> None:
+        limiter = rr.EgressLimiter(0)
+        start = time.monotonic()
+        for _ in range(1000):
+            limiter.take(rr.CHUNK_BYTES)
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_limit_variants(self) -> None:
+        master = (
+            "#EXTM3U\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nhd.m3u8\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nmid.m3u8\n"
+            '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"\n'
+            "#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow.m3u8\n"
+        )
+        capped = rr.limit_variants(master, 3_500_000)
+        self.assertNotIn("hd.m3u8", capped)
+        self.assertNotIn("6000000", capped)
+        self.assertIn("mid.m3u8", capped)
+        self.assertIn("low.m3u8", capped)
+        self.assertIn("audio.m3u8", capped)
+        self.assertEqual(rr.limit_variants(master, 0), master)
+        lowest_only = rr.limit_variants(master, 100)  # never empties the master
+        self.assertIn("low.m3u8", lowest_only)
+        self.assertNotIn("mid.m3u8", lowest_only)
+
+
 class Rewrite(unittest.TestCase):
+    def test_nested_media_playlist_uris_are_relative_to_its_directory(self) -> None:
+        relay, _ = make_relay([BASE_A])
+        body = (
+            "#EXTM3U\n"
+            "seg/1.m4s\n"
+            "../other/2.m4s\n"
+            "seg/a:3.m4s\n"
+        )
+        out = relay.rewrite_playlist(
+            "tvpinfo", body, BASE_A + "v/index.m3u8", BASE_A, "v/"
+        )
+        self.assertIn("\nseg/1.m4s\n", out)
+        self.assertIn(f"{ORIGIN}/tvpinfo/p/other/2.m4s", out)  # outside v/: absolute
+        self.assertIn(f"{ORIGIN}/tvpinfo/p/v/seg/a:3.m4s", out)  # colon: absolute
+
     def test_master_has_no_tokens_and_absolute_urls(self) -> None:
         relay, _ = make_relay([BASE_A])
         base, master = resolved(relay.channels["tvpinfo"])
@@ -290,7 +362,7 @@ class Handler(RelayServerCase):
         self.get("/tvpinfo.m3u8")
         status, _, body = self.get("/tvpinfo/p/video-2.m3u8")
         self.assertEqual(status, 200)
-        self.assertIn(f"{ORIGIN}/tvpinfo/p/segments/1/video-2/seg_1.m4s".encode(), body)
+        self.assertIn(b"\nsegments/1/video-2/seg_1.m4s\n", body)  # relative to /p/
         self.assertEqual(
             self.opener.urls, [BASE_A + "video-2.m3u8", BASE_B + "video-2.m3u8"]
         )
@@ -309,6 +381,42 @@ class Handler(RelayServerCase):
         short.headers.replace_header("Content-Length", str(len(MEDIA.encode())))
         with mock.patch.object(self.opener, "open", return_value=short):
             self.assertEqual(self.get("/tvpinfo/p/video-2.m3u8")[0], 502)
+
+    def test_segments_cacheable_playlists_not(self) -> None:
+        self.get("/tvpinfo.m3u8")
+        resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
+        _, segment, _ = self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
+        self.assertEqual(segment["Cache-Control"], rr.SEGMENT_CACHE_CONTROL)
+        _, playlist, _ = self.get("/tvpinfo/p/video-2.m3u8")
+        self.assertEqual(playlist["Cache-Control"], "no-store")
+        _, master, _ = self.get("/tvpinfo.m3u8")
+        self.assertEqual(master["Cache-Control"], "no-store")
+        _, error, _ = self.get("/nope.m3u8")
+        self.assertEqual(error["Cache-Control"], "no-store")
+
+    def test_playlists_gzip_when_accepted(self) -> None:
+        url = f"http://127.0.0.1:{self.port}/tvpinfo.m3u8"
+        request = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
+        long_master = MASTER_A + "".join(
+            f"#EXT-X-STREAM-INF:BANDWIDTH={n}\n{BASE_A}video-{n}.m3u8\n"
+            for n in range(100, 140)
+        )
+        channel = self.relay.channels["tvpinfo"]
+        resolved(channel)
+        channel.master = long_master
+        with urllib.request.urlopen(request, timeout=5) as res:
+            self.assertEqual(res.headers["Content-Encoding"], "gzip")
+            text = gzip.decompress(res.read()).decode()
+        self.assertIn(f"{ORIGIN}/tvpinfo/p/video-139.m3u8", text)
+
+    def test_media_counted_in_stats(self) -> None:
+        self.get("/tvpinfo.m3u8")
+        resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
+        self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
+        media, playlists, peak = self.relay.stats.take_snapshot()
+        self.assertEqual(media, len(b"\x00\x01segment"))
+        self.assertGreater(playlists, 0)
+        self.assertEqual(peak, 1)
 
     def test_busy_relay_answers_503(self) -> None:
         self.get("/tvpinfo.m3u8")

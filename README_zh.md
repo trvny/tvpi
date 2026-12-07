@@ -81,7 +81,7 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 
 ### Relay
 
-`scripts/residential_relay.py` 在运行推送器的家庭设备上运行，让每个播放列表和分片都经过这条网络连接，因此被转到 relay 的观众不会直接访问 tvp.pl，也无法烧掉其 token。relay 的公共地址不包含 token（`/<slug>.m3u8`、`/<slug>/p/<路径>`、`/<slug>/x/<id>`）；只会请求 `https://*.tvp.pl`，且不跟随上游重定向。通过隧道对外暴露（维护者使用 Cloudflare Tunnel），并把其公共地址存入 Worker secret `RELAY_ORIGIN`。只要 relay 能提供该频道（`HEAD <RELAY_ORIGIN>/<slug>.m3u8`；每个 isolate 将成功结果缓存 30 秒、失败结果缓存 10 秒），Worker 就把 `/<slug>.m3u8`（GET 和 HEAD）重定向到 relay。否则走常规路径：新鲜的推送 manifest（仅 GET），之后是回退链，此时播放器会重新直接请求 TVP 地址。并发上游传输数有上限（`TVPI_RELAY_MAX_STREAMS`，默认 12 ≈ 4–6 名观众）；每名观众约占 2.5–5.5 Mb/s 上行带宽。
+`scripts/residential_relay.py` 在运行推送器的家庭设备上运行，让每个播放列表和分片都经过这条网络连接，因此被转到 relay 的观众不会直接访问 tvp.pl，也无法烧掉其 token。relay 的公共地址不包含 token（`/<slug>.m3u8`、`/<slug>/p/<路径>`、`/<slug>/x/<id>`）；只会请求 `https://*.tvp.pl`，且不跟随上游重定向。通过隧道对外暴露（维护者使用 Cloudflare Tunnel），并把其公共地址存入 Worker secret `RELAY_ORIGIN`。只要 relay 能提供该频道（`HEAD <RELAY_ORIGIN>/<slug>.m3u8`；每个 isolate 将成功结果缓存 30 秒、失败结果缓存 10 秒），Worker 就把 `/<slug>.m3u8`（GET 和 HEAD）重定向到 relay。否则走常规路径：新鲜的推送 manifest（仅 GET），之后是回退链，此时播放器会重新直接请求 TVP 地址。每名观众约占 2.5–5.5 Mb/s 上行带宽。`TVPI_RELAY_MAX_MBPS` 限制发给所有观众的媒体总带宽（默认不限）；播放器会因此降到较低画质，而不是占满家庭上行。`TVPI_RELAY_MAX_VARIANT_KBPS` 隐藏高于某码率的变体（默认全部保留），`TVPI_RELAY_MAX_STREAMS` 限制并发上游传输数（默认 24）。分片带有 `Cache-Control: public, max-age=600`，因此在隧道主机名上配置 CDN 缓存规则（除 `.m3u8` 外的所有内容）即可让重复请求不再占用家庭上行。
 
 ## 设置
 

@@ -16,13 +16,21 @@ followed. (Channel resolution reuses residential_push.fetch_hls, which talks to
 the TVP API exactly like the pusher does.)
 
 Expose it with a tunnel (for example cloudflared) pointing at the bound port.
+Media segments are sent with a public Cache-Control so a CDN in front (a
+Cloudflare Cache Rule on the tunnel hostname) can serve repeats; playlists and
+errors are never cacheable.
 
 Env:
   TVPI_RELAY_PUBLIC_ORIGIN public origin written into playlists
                            (default http://127.0.0.1:<port>)
   TVPI_RELAY_HOST          bind address (default 127.0.0.1)
   TVPI_RELAY_PORT          bind port (default 8787)
-  TVPI_RELAY_MAX_STREAMS   concurrent upstream transfers (default 12)
+  TVPI_RELAY_MAX_STREAMS   concurrent upstream transfers (default 24)
+  TVPI_RELAY_MAX_MBPS      cap on media sent to viewers, shared by all of them
+                           (default 0 = no cap); players drop to a lower
+                           quality instead of saturating the home upload
+  TVPI_RELAY_MAX_VARIANT_KBPS  hide variants above this BANDWIDTH from the
+                           master (default 0 = keep all)
 
 Usage:
   python3 residential_relay.py
@@ -32,6 +40,7 @@ from __future__ import annotations
 import http.client
 import os
 import re
+import gzip
 import secrets
 import socket
 import sys
@@ -58,8 +67,12 @@ PLAYLIST_LIMIT_BYTES = 2 * 1024 * 1024
 CHUNK_BYTES = 64 * 1024
 UPSTREAM_TIMEOUT_SECONDS = 10
 DOWNSTREAM_TIMEOUT_SECONDS = 30
-SLOT_WAIT_SECONDS = 2
+SLOT_WAIT_SECONDS = 5
 PLAYLIST_TYPE = "application/vnd.apple.mpegurl"
+GZIP_MIN_BYTES = 1024
+SEGMENT_CACHE_CONTROL = "public, max-age=600"
+STATS_INTERVAL_SECONDS = 60
+BANDWIDTH_RE = re.compile(r"[:,]BANDWIDTH=(\d+)")
 
 MASTER_PATH_RE = re.compile(r"^/([a-z0-9]+)\.m3u8$")
 RELATIVE_PATH_RE = re.compile(r"^/([a-z0-9]+)/p/(.+)$")
@@ -222,18 +235,108 @@ class Channel:
         return base, manifest
 
 
+class EgressLimiter:
+    """Token bucket shared by every media transfer (rate <= 0: unlimited).
+
+    Each caller reserves its bytes and then sleeps off its own debt outside the
+    lock, so concurrent viewers split the rate roughly evenly.
+    """
+
+    def __init__(self, bytes_per_second: float, burst_seconds: float = 1.0) -> None:
+        self.rate = bytes_per_second
+        self.capacity = max(bytes_per_second * burst_seconds, float(CHUNK_BYTES))
+        self._tokens = self.capacity
+        self._updated = time.monotonic()
+        self._lock = threading.Lock()
+
+    def take(self, size: int) -> None:
+        if self.rate <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            elapsed = now - self._updated
+            self._tokens = min(self.capacity, self._tokens + elapsed * self.rate)
+            self._updated = now
+            self._tokens -= size
+            debt = -self._tokens
+        if debt > 0:
+            time.sleep(debt / self.rate)
+
+
+class EgressStats:
+    """Bytes sent to viewers, logged per interval so the cap and CDN hit rate show."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.media = 0
+        self.playlists = 0
+        self.active = 0
+        self.peak_active = 0
+
+    def add(self, media: int = 0, playlists: int = 0) -> None:
+        with self._lock:
+            self.media += media
+            self.playlists += playlists
+
+    def transfer(self, delta: int) -> None:
+        with self._lock:
+            self.active += delta
+            self.peak_active = max(self.peak_active, self.active)
+
+    def take_snapshot(self) -> tuple[int, int, int]:
+        with self._lock:
+            snapshot = (self.media, self.playlists, self.peak_active)
+            self.media = self.playlists = 0
+            self.peak_active = self.active
+            return snapshot
+
+
+def limit_variants(master: str, max_bandwidth: int) -> str:
+    """Drop variants above max_bandwidth (bps), keeping at least the lowest one."""
+    if max_bandwidth <= 0:
+        return master
+    lines = master.splitlines()
+    rates = [
+        int(match.group(1))
+        for line in lines
+        if line.startswith("#EXT-X-STREAM-INF")
+        and (match := BANDWIDTH_RE.search(line))
+    ]
+    if not rates:
+        return master
+    ceiling = max(max_bandwidth, min(rates))
+    out: list[str] = []
+    skip_uri = False
+    for line in lines:
+        if skip_uri and line.strip() and not line.startswith("#"):
+            skip_uri = False
+            continue
+        if line.startswith("#EXT-X-STREAM-INF"):
+            match = BANDWIDTH_RE.search(line)
+            if match and int(match.group(1)) > ceiling:
+                skip_uri = True
+                continue
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
 class Relay:
     def __init__(
         self,
         public_origin: str,
-        max_streams: int = 12,
+        max_streams: int = 24,
         channels: dict[str, Channel] | None = None,
+        max_mbps: float = 0,
+        max_variant_kbps: int = 0,
     ) -> None:
         self.public_origin = public_origin.rstrip("/")
         self.channels = channels or {
             slug: Channel(slug, channel_id) for slug, channel_id in CHANNELS.items()
         }
         self.slots = threading.BoundedSemaphore(max_streams)
+        self.limiter = EgressLimiter(max_mbps * 1_000_000 / 8)
+        self.max_variant_bandwidth = max_variant_kbps * 1000
+        self.stats = EgressStats()
         self._aliases: dict[str, tuple[str, str, float]] = {}
         self._alias_lock = threading.Lock()
 
@@ -259,16 +362,35 @@ class Relay:
             self._aliases[key] = (slug, entry[1], now + ALIAS_TTL_SECONDS)
             return entry[1]
 
-    def public_url(self, slug: str, absolute: str, base: str) -> str:
+    def public_url(
+        self, slug: str, absolute: str, base: str, relative_dir: str | None = None
+    ) -> str:
         rel = absolute[len(base):] if absolute.startswith(base) else ""
         if rel and safe_relative_path(rel):
+            short = rel[len(relative_dir):] if relative_dir is not None else ""
+            if short and rel.startswith(relative_dir or "") and ":" not in short:
+                # Media playlists are fetched from /<slug>/p/<dir>, so a short
+                # relative URI resolves to the same public URL (~40% smaller).
+                # (A colon could read as a URI scheme; those stay absolute.)
+                return short
             return f"{self.public_origin}/{slug}/p/{rel}"
         # Outside the token directory or carrying a query: never expose it.
         return f"{self.public_origin}/{slug}/x/{self.alias(slug, absolute)}"
 
     def rewrite_playlist(
-        self, slug: str, body: str, playlist_url: str, base: str
+        self,
+        slug: str,
+        body: str,
+        playlist_url: str,
+        base: str,
+        relative_dir: str | None = None,
     ) -> str:
+        """Point every URI at the relay.
+
+        `relative_dir` is the directory of the playlist's own `/p/` path; pass it
+        only for playlists served there (never the master, which players reach
+        through the Worker's redirect and must get absolute URLs).
+        """
         out: list[str] = []
         for line in body.splitlines():
             stripped = line.strip()
@@ -278,12 +400,13 @@ class Relay:
 
                 def replace(match: re.Match[str]) -> str:
                     absolute = urllib.parse.urljoin(playlist_url, match.group(1))
-                    return f'URI="{self.public_url(slug, absolute, base)}"'
+                    url = self.public_url(slug, absolute, base, relative_dir)
+                    return f'URI="{url}"'
 
                 out.append(URI_ATTRIBUTE_RE.sub(replace, stripped))
             else:
                 absolute = urllib.parse.urljoin(playlist_url, stripped)
-                out.append(self.public_url(slug, absolute, base))
+                out.append(self.public_url(slug, absolute, base, relative_dir))
         return "\n".join(out) + "\n"
 
 
@@ -323,14 +446,22 @@ class RelayHandler(BaseHTTPRequestHandler):
         self, status: int, text: str, head: bool, content_type: str = "text/plain"
     ) -> None:
         data = text.encode("utf-8")
+        accepts = self.headers.get("Accept-Encoding", "").lower()
+        gzipped = len(data) >= GZIP_MIN_BYTES and "gzip" in accepts
+        if gzipped:
+            data = gzip.compress(data, compresslevel=6)
         self.send_response(status)
         self._cors()
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        if gzipped:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         if not head:
             self.wfile.write(data)
+            self.relay.stats.add(playlists=len(data))
 
     def _serve(self, head: bool) -> None:
         self._drop_request_body()
@@ -353,6 +484,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 return
             base, master = current
             print(f"[{channel.slug}] master served", file=sys.stderr)
+            master = limit_variants(master, relay.max_variant_bandwidth)
             body = relay.rewrite_playlist(channel.slug, master, base, base)
             self._text(200, body, head, PLAYLIST_TYPE)
             return
@@ -426,7 +558,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                     self._text(502, "upstream failed\n", head)
                     return
                 with res:
-                    self._relay_response(channel.slug, base, upstream, res, head)
+                    self._relay_response(channel.slug, base, upstream, res, head, rel)
                 return
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return  # viewer went away
@@ -434,7 +566,13 @@ class RelayHandler(BaseHTTPRequestHandler):
             relay.slots.release()
 
     def _relay_response(
-        self, slug: str, base: str, upstream: str, res, head: bool
+        self,
+        slug: str,
+        base: str,
+        upstream: str,
+        res,
+        head: bool,
+        rel: str | None = None,
     ) -> None:
         content_type = res.headers.get("Content-Type", "application/octet-stream")
         path = urllib.parse.urlsplit(upstream).path.lower()
@@ -453,8 +591,13 @@ class RelayHandler(BaseHTTPRequestHandler):
                 # A short read at EOF doesn't raise; never rewrite a cut-off playlist.
                 self._text(502, "upstream playlist truncated\n", head)
                 return
+            relative_dir = rel.rsplit("/", 1)[0] + "/" if rel and "/" in rel else ""
             text = self.relay.rewrite_playlist(
-                slug, body.decode("utf-8", errors="replace"), upstream, base
+                slug,
+                body.decode("utf-8", errors="replace"),
+                upstream,
+                base,
+                relative_dir if rel is not None else None,
             )
             self._text(200, text, head, PLAYLIST_TYPE)
             return
@@ -466,6 +609,12 @@ class RelayHandler(BaseHTTPRequestHandler):
         for name in ("Content-Length", "Content-Range", "Accept-Ranges"):
             if res.headers.get(name):
                 self.send_header(name, res.headers[name])
+        # Segment paths carry no token and never change content, so a CDN may keep
+        # full copies; partial (206) and alias responses stay uncached.
+        cacheable = rel is not None and res.status == 200
+        self.send_header(
+            "Cache-Control", SEGMENT_CACHE_CONTROL if cacheable else "no-store"
+        )
         if not length_header:
             self.send_header("Connection", "close")
             self.close_connection = True
@@ -473,13 +622,19 @@ class RelayHandler(BaseHTTPRequestHandler):
         if head:
             return
         copied = 0
+        stats = self.relay.stats
+        stats.transfer(+1)
         try:
             while chunk := res.read(CHUNK_BYTES):
+                self.relay.limiter.take(len(chunk))
                 self.wfile.write(chunk)
                 copied += len(chunk)
         except (OSError, http.client.HTTPException):
             self.close_connection = True  # headers already sent; just drop it
             return
+        finally:
+            stats.transfer(-1)
+            stats.add(media=copied)
         if length_header and length_header.isdigit() and copied != int(length_header):
             # Short upstream body: closing tells the client the response is truncated.
             self.close_connection = True
@@ -503,9 +658,16 @@ def main() -> int:
     host = os.environ.get("TVPI_RELAY_HOST", "127.0.0.1")
     port = int(os.environ.get("TVPI_RELAY_PORT", "8787"))
     origin = os.environ.get("TVPI_RELAY_PUBLIC_ORIGIN", f"http://127.0.0.1:{port}")
-    max_streams = int(os.environ.get("TVPI_RELAY_MAX_STREAMS", "12"))
+    max_streams = int(os.environ.get("TVPI_RELAY_MAX_STREAMS", "24"))
+    max_mbps = float(os.environ.get("TVPI_RELAY_MAX_MBPS", "0"))
+    max_variant_kbps = int(os.environ.get("TVPI_RELAY_MAX_VARIANT_KBPS", "0"))
 
-    relay = Relay(origin, max_streams)
+    relay = Relay(
+        origin,
+        max_streams,
+        max_mbps=max_mbps,
+        max_variant_kbps=max_variant_kbps,
+    )
     RelayHandler.relay = relay
     server = RelayServer((host, port), RelayHandler)
 
@@ -515,9 +677,26 @@ def main() -> int:
         for channel in relay.channels.values():
             channel.resolve()
 
+    def report() -> None:
+        while True:
+            time.sleep(STATS_INTERVAL_SECONDS)
+            media, playlists, peak = relay.stats.take_snapshot()
+            if media or playlists:
+                to_mbps = 8 / STATS_INTERVAL_SECONDS / 1_000_000
+                print(
+                    f"egress {media * to_mbps:.1f} Mb/s media, "
+                    f"{playlists * to_mbps:.2f} Mb/s playlists, "
+                    f"peak {peak} transfers",
+                    file=sys.stderr,
+                )
+
     threading.Thread(target=warm_up, daemon=True).start()
+    threading.Thread(target=report, daemon=True).start()
+    cap = f"{max_mbps:g} Mb/s" if max_mbps > 0 else "uncapped"
+    ceiling = f", variants <= {max_variant_kbps} kb/s" if max_variant_kbps else ""
     print(
-        f"relay on {host}:{port}, public {origin}, max {max_streams} streams",
+        f"relay on {host}:{port}, public {origin}, max {max_streams} streams, "
+        f"egress {cap}{ceiling}",
         file=sys.stderr,
     )
     try:
