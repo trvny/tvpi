@@ -136,7 +136,8 @@ origin in the Worker secret `RELAY_ORIGIN`. While the relay serves a channel
 failure for 10 s), the Worker redirects `/<slug>.m3u8` (GET and HEAD) to the
 relay. Otherwise it takes the normal path: a fresh pushed manifest (GET only),
 then the fallback chain, where players fetch TVP URLs directly again.
-Each viewer costs roughly 2.5–5.5 Mb/s of upload.
+Each viewer costs 1.5–8.4 Mb/s of upload, depending on the variant
+their player picks (TVP Info: 1080p is 8.4 Mb/s).
 `TVPI_RELAY_MAX_MBPS` caps the media sent to all viewers together (default:
 no cap); players then drop to a lower quality instead of saturating the home
 line. `TVPI_RELAY_MAX_VARIANT_KBPS` hides variants above a bitrate (default:
