@@ -70,8 +70,11 @@ odpowiada, a nie że stream u Ciebie zagra.
 
 Linki Workera są endpointami `.m3u8`. Jeśli manifest został wysłany w ciągu
 ostatnich 15 minut, Worker udostępnia go bezpośrednio (`X-Source: push-manifest`);
-w przeciwnym razie robi **przekierowanie 302** do ostatniego zapisanego
-podpisanego adresu, który mógł już wygasnąć. Zwykłe playlisty `.m3u` dla
+w przeciwnym razie przechodzi łańcuch awaryjny (cache colo → API TVP na żywo,
+zablokowane geograficznie dla większości kanałów → URL last-known-good z D1 →
+kopia GitHub Raw → kopia R2) i robi **przekierowanie 302** do pierwszego
+znalezionego adresu, który mógł już wygasnąć, albo zwraca 503, gdy nic nie
+znajdzie. Zwykłe playlisty `.m3u` dla
 pojedynczych kanałów nadal istnieją pod tymi samymi ścieżkami dla odtwarzaczy
 preferujących playlistę zagnieżdżoną.
 
@@ -84,7 +87,8 @@ preferujących playlistę zagnieżdżoną.
 2. Skrypt pobiera z API TVP świeże, podpisane adresy HLS, sprawdza, czy ładuje
    się segment wideo, normalizuje manifesty i wysyła je `POST` na `/push/<slug>`
    Workera (uwierzytelnienie przez `PUSH_TOKEN`).
-3. Worker zapisuje je (last-known-good w D1 + kopia w R2).
+3. Worker zapisuje podpisany URL w D1 (last-known-good), a znormalizowany
+   manifest w R2.
 4. Odtwarzacz na tym samym łączu co pusher otwiera endpoint `.m3u8` Workera i
    dostaje najnowszy manifest.
 
@@ -120,8 +124,10 @@ zawsze wtedy, gdy chcesz oglądać.
 
 1. Zrób fork repozytorium.
 2. Utwórz własną bazę D1 i bucket R2, wpisz swoje account ID, ID bazy i nazwę
-   bucketu do `worker/wrangler.jsonc`, ustaw losowy sekret `PUSH_TOKEN` i wdróż
-   Workera (`worker/`, poleceniem `wrangler deploy`).
+   bucketu do `worker/wrangler.jsonc`, załóż schemat D1
+   (`wrangler d1 migrations apply <database_name> --remote`), ustaw losowy
+   sekret `PUSH_TOKEN` i wdróż Workera (`worker/`, poleceniem
+   `wrangler deploy`).
 3. Skieruj pusher na swojego Workera: zmień `WORKER_BASE` w
    `scripts/residential_push.py`.
 4. Na komputerze domowym uruchamiaj pusher według harmonogramu (Harmonogram

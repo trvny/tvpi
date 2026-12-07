@@ -47,7 +47,7 @@ TVP 频道以 M3U 播放列表提供。Worker 播放列表包含稳定的逐频�
 
 **状态** badge 会实时请求对应 Worker 端点。“online” 只表示 Worker 有响应，不表示你那里能播放。
 
-Worker 链接是 `.m3u8` 端点。如果最近 15 分钟内有推送的 manifest，Worker 会直接返回它（`X-Source: push-manifest`）；否则会 **302 重定向**到最后缓存的签名 URL，该 URL 可能已经过期。对于偏好嵌套播放列表的播放器，同路径仍提供普通 `.m3u` 文件。
+Worker 链接是 `.m3u8` 端点。如果最近 15 分钟内有推送的 manifest，Worker 会直接返回它（`X-Source: push-manifest`）；否则会依次尝试回退链（各 colo 缓存 → 在线 TVP API（大多数频道被地理封锁）→ D1 last-known-good URL → GitHub Raw 镜像 → R2 镜像），并 **302 重定向**到找到的第一个 URL（可能已经过期）；都没有时返回 503。对于偏好嵌套播放列表的播放器，同路径仍提供普通 `.m3u` 文件。
 
 ## 工作原理
 
@@ -55,7 +55,7 @@ Worker 链接是 `.m3u8` 端点。如果最近 15 分钟内有推送的 manifest
 家庭网络推送路径（目前唯一可用的路径）：
 1. 一台使用波兰家庭网络的设备按计划运行 `scripts/residential_push.py`，约每 12 分钟一次。
 2. 脚本从 TVP API 获取新的签名 HLS URL，检查媒体分片能否加载，标准化 manifest，并 `POST` 到 Worker 的 `/push/<slug>`（使用 `PUSH_TOKEN` 认证）。
-3. Worker 保存它们（D1 last-known-good + R2 镜像）。
+3. Worker 把签名 URL 存入 D1（last-known-good），把标准化后的 manifest 存入 R2。
 4. 与推送器在同一网络上的播放器打开 Worker 的 `.m3u8` 端点，获得最新 manifest。
 
 ```
@@ -84,7 +84,7 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 需要一个 Cloudflare 账号，以及一台使用**波兰家庭网络**、在你观看时保持开机的设备。
 
 1. Fork 本仓库。
-2. 创建自己的 D1 数据库和 R2 bucket，把你的 account ID、数据库 ID 和 bucket 名称写入 `worker/wrangler.jsonc`，设置随机的 `PUSH_TOKEN` secret，然后部署 Worker（`worker/`，使用 `wrangler deploy`）。
+2. 创建自己的 D1 数据库和 R2 bucket，把你的 account ID、数据库 ID 和 bucket 名称写入 `worker/wrangler.jsonc`，应用 D1 schema（`wrangler d1 migrations apply <database_name> --remote`），设置随机的 `PUSH_TOKEN` secret，然后部署 Worker（`worker/`，使用 `wrangler deploy`）。
 3. 让推送器指向你的 Worker：修改 `scripts/residential_push.py` 中的 `WORKER_BASE`。
 4. 在家里的设备上按计划运行推送器（任务计划程序、cron 或 systemd timer），约每 12 分钟一次：`TVPI_PUSH_TOKEN=<你的 PUSH_TOKEN> python3 scripts/residential_push.py`。`scripts/` 中的安装脚本用于为维护者的 Worker 配置志愿者 runner（预构建推送器、需维护者批准的凭据），不适用于自托管副本。
 5. 在同一网络上的原生播放器中添加 `https://<你的-worker>/playlist.m3u`。

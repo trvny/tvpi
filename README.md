@@ -72,9 +72,12 @@ answers, not that the stream plays for you.
 
 The Worker links are `.m3u8` endpoints. If a manifest was pushed in the last
 15 minutes, the Worker serves it directly (`X-Source: push-manifest`);
-otherwise it falls back to a **302 redirect** to the last cached tokenized URL,
-which may already have expired. (Plain `.m3u` per-channel playlists still
-exist at the same paths for players that prefer a nested playlist.)
+otherwise it walks the fallback chain (per-colo cache → live TVP API, which is
+geo-blocked for most channels → D1 last-known-good URL → raw GitHub mirror →
+R2 mirror) and answers with a **302 redirect** to the first URL it finds, which
+may already have expired, or a 503 if none. (Plain `.m3u` per-channel
+playlists still exist at the same paths for players that prefer a nested
+playlist.)
 
 ## How it works
 
@@ -85,7 +88,8 @@ The residential push path (the only one that currently works):
 2. The script asks the TVP API for fresh signed HLS URLs, checks that a media
    segment loads, normalizes the manifests and `POST`s them to
    `/push/<slug>` on the Worker (authenticated with `PUSH_TOKEN`).
-3. The Worker stores them (D1 last-known-good + R2 mirror).
+3. The Worker stores the signed URL in D1 (last-known-good) and the normalized
+   manifest in R2.
 4. Your player, on the same connection as the pusher, opens the Worker
    `.m3u8` endpoint and gets the latest manifest.
 
@@ -121,8 +125,10 @@ is on whenever you want to watch.
 
 1. Fork this repo.
 2. Create your own D1 database and R2 bucket, put your account ID, database ID
-   and bucket name into `worker/wrangler.jsonc`, set a random `PUSH_TOKEN`
-   secret, and deploy the Worker (`worker/`, via `wrangler deploy`).
+   and bucket name into `worker/wrangler.jsonc`, apply the D1 schema
+   (`wrangler d1 migrations apply <database_name> --remote`), set a random
+   `PUSH_TOKEN` secret, and deploy the Worker (`worker/`, via
+   `wrangler deploy`).
 3. Point the pusher at your Worker: change `WORKER_BASE` in
    `scripts/residential_push.py`.
 4. On the home machine, run the pusher on a timer (Task Scheduler, cron or a
