@@ -126,16 +126,17 @@ TVP geo-blocks GitHub's runners.
 ### Relay
 
 `scripts/residential_relay.py` runs on the pusher's home machine and streams
-every playlist and segment through that connection, so viewers never contact
-tvp.pl and can't burn its tokens. Public relay URLs carry no tokens
-(`/<slug>.m3u8`, `/<slug>/p/<path>`, `/<slug>/x/<id>`); only
-`https://*.tvp.pl` is fetched and
-upstream redirects aren't followed. Expose it with a tunnel (the maintainer
-uses Cloudflare Tunnel) and store its public origin in the Worker secret
-`RELAY_ORIGIN`. While the relay serves a channel (`HEAD
-<RELAY_ORIGIN>/<slug>.m3u8`, checked at most every 30 s), the Worker
-redirects `/<slug>.m3u8` (GET and HEAD) to the relay; otherwise it takes the
-normal path (a fresh pushed manifest, then the fallback chain). Concurrent upstream transfers are capped
+every playlist and segment through that connection, so viewers sent to the
+relay never contact tvp.pl and can't burn its tokens. Public relay URLs carry
+no tokens (`/<slug>.m3u8`, `/<slug>/p/<path>`, `/<slug>/x/<id>`); only
+`https://*.tvp.pl` is fetched and upstream redirects aren't followed. Expose
+it with a tunnel (the maintainer uses Cloudflare Tunnel) and store its public
+origin in the Worker secret `RELAY_ORIGIN`. While the relay serves a channel
+(`HEAD <RELAY_ORIGIN>/<slug>.m3u8`; each isolate caches a pass for 30 s and a
+failure for 10 s), the Worker redirects `/<slug>.m3u8` (GET and HEAD) to the
+relay. Otherwise it takes the normal path: a fresh pushed manifest (GET only),
+then the fallback chain, where players fetch TVP URLs directly again.
+Concurrent upstream transfers are capped
 (`TVPI_RELAY_MAX_STREAMS`, default 12 ≈ 4–6 viewers); each viewer costs
 roughly 2.5–5.5 Mb/s of upload.
 
@@ -176,10 +177,11 @@ is on whenever you want to watch.
    a self-hosted copy.
 5. Add `https://<your-worker>/playlist.m3u` to a native player on the same
    connection.
-6. Optional, to watch from other networks: keep
-   `scripts/residential_relay.py` running next to the pusher with
-   `TVPI_RELAY_PUBLIC_ORIGIN` set to its public tunnel URL, point a tunnel at
-   `127.0.0.1:8787`, and from `worker/` run
+6. Optional, to watch from other networks: set the environment variable
+   `TVPI_RELAY_PUBLIC_ORIGIN` to the tunnel's public URL (read at startup;
+   restart the relay after changing it), then keep
+   `scripts/residential_relay.py` running next to the pusher, point a tunnel
+   at `127.0.0.1:8787`, and from `worker/` run
    `npx wrangler secret put RELAY_ORIGIN` with that same URL. See
    [Relay](#relay).
 

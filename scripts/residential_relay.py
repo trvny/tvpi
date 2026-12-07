@@ -136,6 +136,7 @@ class Channel:
         self.base: str | None = None
         self.master: str | None = None
         self.resolved_at = 0.0
+        self.failed_at: float | None = None  # last failed resolve with nothing cached
 
     def _current(self) -> tuple[str, str] | None:
         with self._state_lock:
@@ -164,6 +165,14 @@ class Channel:
             current = self._current()
             if current and current[0] != stale_base:
                 return current  # filled or refreshed while we waited
+            if current is None:
+                with self._state_lock:
+                    failed_at = self.failed_at
+                if (
+                    failed_at is not None
+                    and time.monotonic() - failed_at < REFRESH_RETRY_SECONDS
+                ):
+                    return None  # recent failure: don't queue on the TVP API again
             return self._refresh(drop_on_failure=stale_base is not None)
 
     def _background_refresh(self) -> None:
@@ -192,9 +201,10 @@ class Channel:
                 base = None
         with self._state_lock:
             if base is None:
-                if drop_on_failure:
+                if drop_on_failure or self.base is None:
                     # Upstream rejected this token: stop advertising it as playable.
                     self.base = self.master = None
+                    self.failed_at = time.monotonic()
                 else:
                     # Keep serving the cached token; retry after REFRESH_RETRY_SECONDS.
                     self.resolved_at = (
@@ -206,6 +216,7 @@ class Channel:
             self.base = base
             self.master = manifest
             self.resolved_at = time.monotonic()
+            self.failed_at = None
         print(f"[{self.slug}] resolved source {index}", file=sys.stderr)
         return base, manifest
 
@@ -398,9 +409,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                     headers["Range"] = self.headers["Range"]
                 request = urllib.request.Request(upstream, headers=headers)
                 try:
-                    with OPENER.open(request, timeout=UPSTREAM_TIMEOUT_SECONDS) as res:
-                        self._relay_response(channel.slug, base, upstream, res, head)
-                    return
+                    res = OPENER.open(request, timeout=UPSTREAM_TIMEOUT_SECONDS)
                 except urllib.error.HTTPError as exc:
                     if exc.code in (403, 410) and rel is not None and attempt == 0:
                         refreshed = channel.resolve(stale_base=base)
@@ -410,14 +419,14 @@ class RelayHandler(BaseHTTPRequestHandler):
                     status = exc.code if 400 <= exc.code < 500 else 502
                     self._text(status, f"upstream {exc.code}\n", head)
                     return
-                except (
-                    urllib.error.URLError,
-                    TimeoutError,
-                    http.client.HTTPException,
-                ) as exc:
+                except (OSError, http.client.HTTPException) as exc:
+                    # Upstream side only (URLError, timeout, reset): nothing sent yet.
                     print(f"[{channel.slug}] upstream failed: {exc}", file=sys.stderr)
                     self._text(502, "upstream failed\n", head)
                     return
+                with res:
+                    self._relay_response(channel.slug, base, upstream, res, head)
+                return
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return  # viewer went away
         finally:
@@ -429,7 +438,12 @@ class RelayHandler(BaseHTTPRequestHandler):
         content_type = res.headers.get("Content-Type", "application/octet-stream")
         path = urllib.parse.urlsplit(upstream).path.lower()
         if path.endswith(".m3u8") or "mpegurl" in content_type.lower():
-            body = res.read(PLAYLIST_LIMIT_BYTES + 1)
+            try:
+                body = res.read(PLAYLIST_LIMIT_BYTES + 1)
+            except (OSError, http.client.HTTPException) as exc:
+                print(f"[{slug}] upstream read failed: {exc}", file=sys.stderr)
+                self._text(502, "upstream failed\n", head)
+                return
             if len(body) > PLAYLIST_LIMIT_BYTES:
                 self._text(502, "playlist too large\n", head)
                 return

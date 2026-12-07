@@ -126,17 +126,18 @@ TVP blokuje runnery GitHuba.
 ### Relay
 
 `scripts/residential_relay.py` działa na domowym komputerze z pusherem i
-przepuszcza przez to łącze każdą playlistę i segment, więc widzowie nie łączą
-się z tvp.pl i nie mogą spalić tokenów. Publiczne adresy relaya nie zawierają
-tokenów (`/<slug>.m3u8`, `/<slug>/p/<ścieżka>`, `/<slug>/x/<id>`); pobierane
-jest tylko
+przepuszcza przez to łącze każdą playlistę i segment, więc widzowie
+skierowani do relaya nie łączą się z tvp.pl i nie mogą spalić tokenów.
+Publiczne adresy relaya nie zawierają tokenów (`/<slug>.m3u8`,
+`/<slug>/p/<ścieżka>`, `/<slug>/x/<id>`); pobierane jest tylko
 `https://*.tvp.pl`, a przekierowania z upstreamu nie są wykonywane. Relay
 wystawia się tunelem (opiekun używa Cloudflare Tunnel), a jego publiczny
-adres trafia do sekretu Workera `RELAY_ORIGIN`. Dopóki
-relay obsługuje dany kanał (`HEAD <RELAY_ORIGIN>/<slug>.m3u8`, sprawdzane
-najwyżej co 30 s), Worker przekierowuje `/<slug>.m3u8` (GET i HEAD) do
-relaya; w przeciwnym razie idzie zwykłą ścieżką (świeży wysłany manifest,
-potem łańcuch fallbacków). Liczba równoległych pobrań jest ograniczona
+adres trafia do sekretu Workera `RELAY_ORIGIN`. Dopóki relay obsługuje dany
+kanał (`HEAD <RELAY_ORIGIN>/<slug>.m3u8`; każdy isolate pamięta sukces przez
+30 s, porażkę przez 10 s), Worker przekierowuje `/<slug>.m3u8` (GET i HEAD)
+do relaya. W przeciwnym razie idzie zwykłą ścieżką: świeży wysłany manifest
+(tylko GET), potem łańcuch fallbacków, w którym odtwarzacze znów pobierają
+adresy TVP bezpośrednio. Liczba równoległych pobrań jest ograniczona
 (`TVPI_RELAY_MAX_STREAMS`, domyślnie 12 ≈ 4–6 widzów); każdy widz to około
 2,5–5,5 Mb/s uploadu.
 
@@ -177,9 +178,10 @@ zawsze wtedy, gdy chcesz oglądać.
    służą do własnej kopii.
 5. Dodaj `https://<twój-worker>/playlist.m3u` do natywnego odtwarzacza na tym
    samym łączu.
-6. Opcjonalnie, żeby oglądać z innych sieci: uruchom obok pushera
-   `scripts/residential_relay.py` z `TVPI_RELAY_PUBLIC_ORIGIN` ustawionym na
-   publiczny adres tunelu, skieruj tunel na `127.0.0.1:8787` i w katalogu
+6. Opcjonalnie, żeby oglądać z innych sieci: ustaw zmienną środowiskową
+   `TVPI_RELAY_PUBLIC_ORIGIN` na publiczny adres tunelu (czytana przy starcie;
+   po zmianie zrestartuj relay), potem uruchom obok pushera
+   `scripts/residential_relay.py`, skieruj tunel na `127.0.0.1:8787` i w katalogu
    `worker/` wykonaj `npx wrangler secret put RELAY_ORIGIN` z tym samym
    adresem. Zobacz
    [Relay](#relay).

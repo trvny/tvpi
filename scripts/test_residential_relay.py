@@ -13,7 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 from email.message import Message
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 from unittest import mock
 
@@ -103,9 +103,31 @@ class PathRules(unittest.TestCase):
     def test_manifest_base(self) -> None:
         self.assertEqual(rr.manifest_base(MASTER_A), BASE_A)
 
-    def test_redirects_are_not_followed(self) -> None:
-        handler = rr._NoRedirect()
-        self.assertIsNone(handler.redirect_request(None, None, 302, "", {}, "x"))
+    def test_opener_does_not_follow_redirects(self) -> None:
+        followed: list[str] = []
+
+        class Redirector(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/target":
+                    followed.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", "/target")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                del format, args
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), cast(Any, Redirector))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}/start"
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            rr.OPENER.open(url, timeout=5)
+        raised.exception.close()
+        self.assertEqual(raised.exception.code, 302)
+        self.assertEqual(followed, [])
 
 
 class Rewrite(unittest.TestCase):
@@ -170,7 +192,7 @@ class Rewrite(unittest.TestCase):
         channel = rr.Channel("tvpinfo", "399699", resolver=media_only)
         self.assertIsNone(channel.resolve())
 
-    def test_concurrent_stale_reports_refresh_once(self) -> None:
+    def test_repeated_stale_report_refreshes_once(self) -> None:
         relay, resolver = make_relay([BASE_A, BASE_B, "https://cdn-c.tvp.pl/x/"])
         channel = relay.channels["tvpinfo"]
         base_a, _ = resolved(channel)
@@ -207,7 +229,9 @@ class FakeOpener:
         return FakeResponse(b"\x00\x01segment", "video/mp4")
 
 
-class Handler(unittest.TestCase):
+class RelayServerCase(unittest.TestCase):
+    """Shared relay server fixture; no tests of its own."""
+
     bases: list[str | None] = [BASE_A, BASE_B]
     forbidden: tuple[str, ...] = ("TOKEN_A",)
 
@@ -233,6 +257,8 @@ class Handler(unittest.TestCase):
             with exc:
                 return exc.code, dict(exc.headers), exc.read()
 
+
+class Handler(RelayServerCase):
     def test_healthz_and_cors(self) -> None:
         status, headers, body = self.get("/healthz")
         self.assertEqual((status, body), (200, b"ok\n"))
@@ -280,23 +306,21 @@ class Handler(unittest.TestCase):
         self.assertEqual(self.opener.urls, [])
 
 
-class FailedRefresh(Handler):
-    """Token rejected and the refresh fails: exactly one upstream try, then 403."""
-
+class FailedRefresh(RelayServerCase):
     bases = [BASE_A, None]
     forbidden = ("TOKEN_A", "TOKEN_B")
 
-    def test_expired_token_is_re_resolved_once(self) -> None:
+    def test_rejected_token_then_failed_refresh(self) -> None:
         self.get("/tvpinfo.m3u8")
         status, _, _ = self.get("/tvpinfo/p/video-2.m3u8")
         self.assertEqual(status, 403)
         self.assertEqual(self.opener.urls, [BASE_A + "video-2.m3u8"])
         self.assertEqual(len(self.resolver.calls), 2)
-        # The rejected token is no longer advertised: master (and the Worker probe) 502.
+        # The rejected token is no longer advertised: master (and the Worker probe) 502,
+        # and the retry window keeps further requests off the TVP API.
         self.assertEqual(self.get("/tvpinfo.m3u8")[0], 502)
-
-    def test_segment_streamed(self) -> None:
-        self.skipTest("covered by Handler")
+        self.assertEqual(self.get("/tvpinfo.m3u8")[0], 502)
+        self.assertEqual(len(self.resolver.calls), 2)
 
 
 if __name__ == "__main__":
