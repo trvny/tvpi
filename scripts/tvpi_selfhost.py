@@ -156,6 +156,31 @@ class KillOnCloseJob:
         )
 
 
+def exit_with_bootloader(on_exit) -> None:
+    """Frozen onefile builds run as bootloader + child: follow the bootloader.
+
+    Killing only the bootloader (Task Manager, `kill`) would otherwise leave
+    this process and its tunnel running with no window.
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    parent = os.getppid()
+    if os.name == "nt":
+        kernel32 = ctypes.WinDLL("kernel32")
+        synchronize, infinite = 0x00100000, 0xFFFFFFFF
+        handle = kernel32.OpenProcess(synchronize, False, parent)
+        if not handle:
+            return
+
+        def watch() -> None:
+            kernel32.WaitForSingleObject(handle, infinite)
+            on_exit()
+
+        threading.Thread(target=watch, daemon=True).start()
+    elif sys.platform.startswith("linux"):
+        _die_with_parent()  # SIGTERM -> KeyboardInterrupt -> normal cleanup
+
+
 def _die_with_parent() -> None:
     """Linux: SIGTERM the child when this process dies (prctl PR_SET_PDEATHSIG)."""
     try:
@@ -281,6 +306,13 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), stop)
+
+    def bootloader_gone() -> None:
+        if tunnel:
+            tunnel.stop()
+        os._exit(0)
+
+    exit_with_bootloader(bootloader_gone)
 
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, (f"{local}/",)).start()
