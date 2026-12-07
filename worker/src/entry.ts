@@ -190,6 +190,71 @@ async function syncManifest(env: Env, slug: string, manifest: string | null): Pr
   }
 }
 
+// Optional residential relay (scripts/residential_relay.py behind a tunnel). TVP tokens only
+// play from the IP that resolved them, so while the relay serves a channel, its endpoints
+// redirect there and every viewer streams through that one home connection. The check is a
+// HEAD on the relay's own channel master (so a channel the relay can't resolve keeps the
+// pushed-manifest fallback), cached per isolate.
+const RELAY_HEALTH_TTL_MS = 30_000;
+const RELAY_HEALTH_TIMEOUT_MS = 3_000;
+const RELAY_DOWN_TTL_MS = 10_000; // a warming relay gets retried sooner than a healthy one
+const relayHealth = new Map<string, { up: boolean; until: number }>();
+
+async function healthyRelay(env: Env, slug: string): Promise<string | null> {
+  const origin = (env.RELAY_ORIGIN ?? "").trim().replace(/\/+$/, "");
+  if (!origin) return null;
+  const key = `${origin} ${slug}`;
+  const cached = relayHealth.get(key);
+  if (cached && cached.until > Date.now()) return cached.up ? origin : null;
+  let up = false;
+  try {
+    const res = await fetch(`${origin}/${slug}.m3u8`, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(RELAY_HEALTH_TIMEOUT_MS),
+    });
+    // Only the relay's playlist handler counts: an HTML page from the tunnel or a sign-in
+    // redirect target must not divert viewers away from the pushed manifest.
+    up = res.ok && (res.headers.get("content-type") ?? "").includes("mpegurl");
+  } catch {
+    up = false;
+  }
+  const ttl = up ? RELAY_HEALTH_TTL_MS : RELAY_DOWN_TTL_MS;
+  relayHealth.set(key, { up, until: Date.now() + ttl });
+  return up ? origin : null;
+}
+
+function relayRedirect(relay: string, slug: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      "Location": `${relay}/${slug}.m3u8`,
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "X-Source": "relay",
+      "X-Robots-Tag": "noindex, nofollow",
+    },
+  });
+}
+
+// Nested per-channel playlist pointing at this Worker's stable .m3u8, so it never embeds a
+// signed upstream URL while the relay is up.
+function relayChannelPlaylist(origin: string, ch: (typeof CHANNELS)[number]): Response {
+  const slug = ch.slug;
+  const body = [
+    "#EXTM3U",
+    `#EXTINF:-1 tvg-id="${ch.id}" tvg-name="${ch.name}" tvg-logo="${ch.logo}" group-title="${ch.group}",${ch.name}`,
+    `${origin}/${slug}.m3u8`,
+  ].join("\n") + "\n";
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/x-mpegurl",
+      "Cache-Control": "no-store",
+      "Access-Control-Allow-Origin": "*",
+      "X-Source": "relay",
+    },
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -288,6 +353,22 @@ export default {
           "Link": '</index.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"',
         },
       });
+    }
+
+    const isRead = request.method === "GET" || request.method === "HEAD";
+    if (isRead && /^\/[a-z0-9]+\.m3u8?$/.test(path)) {
+      const slug = path.slice(1).replace(/\.m3u8?$/, "");
+      const channel = CHANNELS.find((ch) => ch.slug === slug);
+      const relay = channel ? await healthyRelay(env, slug) : null;
+      if (channel && relay) {
+        const stream = path.endsWith(".m3u8")
+          ? relayRedirect(relay, slug)
+          : relayChannelPlaylist(url.origin, channel);
+        const response = withStreamDiscovery(stream);
+        return request.method === "HEAD"
+          ? new Response(null, { status: response.status, headers: response.headers })
+          : response;
+      }
     }
 
     if (request.method === "GET" && path.endsWith(".m3u8")) {

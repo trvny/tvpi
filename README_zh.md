@@ -7,16 +7,16 @@
 
 ---
 
-> ## ⚠️ 当前状态：自托管，仅供个人使用
+> ## ⚠️ 当前状态：仅在维护者的笔记本开机时对所有人可用
 >
-> **下面的公共 Worker 地址不是面向他人的服务。** 到目前为止，只有在运行推送器的同一网络连接上才能播放；唯一一次从其他网络（维护者的手机）进行的测试未能播放。
+> **下面的 Worker 地址只有在维护者的笔记本运行 [relay](#relay) 时才对所有人可播放**，且同时只能服务少数观众（所有流量都经过一条家庭上行带宽）。笔记本关机时推送器也会停止，Worker 走常规路径（最近一次推送的 manifest 最多保留 15 分钟，之后是回退链），而这些只在推送器自己的网络连接上播放成功过；唯一一次从其他网络（维护者的手机）进行的测试未能播放。
 >
 > - TVP 对非波兰基础设施返回 `GEOIP_FILTER_FAILED`（403），因此除 TVP Info 外（其 API 未做地理封锁；由 Cloudflare 获取的 TVP Info URL 能否为观众播放尚未验证），GitHub Actions 和 Cloudflare 无法自行获取任何频道的 token。由一台使用波兰家庭网络的设备运行 `scripts/residential_push.py`，把新的 HLS manifest 推送到 Worker。
 > - 这些 manifest 中的 TVP 签名 URL 只在推送器的 IP 上播放成功过。来自被封锁 IP（Cloudflare）的请求还会让当前 token 在推送器 IP 上也失效，直到下一次推送。请把自己的 Worker 地址当作私密地址：他人访问可能会破坏你自己的播放。
-> - 浏览器无法播放：TVP CDN 的 CORS 只允许 `https://vod.tvp.pl` 来源。请使用原生播放器（VLC、MPC-HC、基于 ExoPlayer 的应用）。
-> - 维护者那些被地理封锁的频道只有在维护者的笔记本运行推送器时才可用。
+> - 没有 relay 时浏览器无法播放：TVP CDN 的 CORS 只允许 `https://vod.tvp.pl` 来源。relay 会发送 `Access-Control-Allow-Origin: *`。
+> - 维护者那些被地理封锁的频道只有在维护者的笔记本运行推送器或 relay 时才可用。
 >
-> 想使用 TVPI，请运行自己的副本：自己的 Worker，加上在自己波兰家庭网络上运行的推送器，并在同一网络连接上观看。见[设置](#设置)。共享的 24/7 runner（[issue #15](https://github.com/trvny/tvpi/issues/15)）只能帮助该 runner 所在网络上的观众，除非它同时转发视频。
+> 想要随时可用的副本，请在自己的波兰家庭网络上运行自己的 Worker 和推送器（可选 relay）。见[设置](#设置)。共享的 24/7 runner（[issue #15](https://github.com/trvny/tvpi/issues/15)）也必须像 relay 一样转发视频。
 
 ---
 
@@ -79,6 +79,10 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 
 最初的 Raw 文件路径（GitHub Actions 中的 `generate.py` 提交 `streams/*.m3u`）仍保留在仓库中，但不再按计划运行：TVP 封锁了 GitHub 的 runner。
 
+### Relay
+
+`scripts/residential_relay.py` 在运行推送器的家庭设备上运行，让每个播放列表和分片都经过这条网络连接，因此被转到 relay 的观众不会直接访问 tvp.pl，也无法烧掉其 token。relay 的公共地址不包含 token（`/<slug>.m3u8`、`/<slug>/p/<路径>`、`/<slug>/x/<id>`）；只会请求 `https://*.tvp.pl`，且不跟随上游重定向。通过隧道对外暴露（维护者使用 Cloudflare Tunnel），并把其公共地址存入 Worker secret `RELAY_ORIGIN`。只要 relay 能提供该频道（`HEAD <RELAY_ORIGIN>/<slug>.m3u8`；每个 isolate 将成功结果缓存 30 秒、失败结果缓存 10 秒），Worker 就把 `/<slug>.m3u8`（GET 和 HEAD）重定向到 relay。否则走常规路径：新鲜的推送 manifest（仅 GET），之后是回退链，此时播放器会重新直接请求 TVP 地址。并发上游传输数有上限（`TVPI_RELAY_MAX_STREAMS`，默认 12 ≈ 4–6 名观众）；每名观众约占 2.5–5.5 Mb/s 上行带宽。
+
 ## 设置
 
 需要一个 Cloudflare 账号，以及一台使用**波兰家庭网络**、在你观看时保持开机的设备。
@@ -98,6 +102,7 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 3. 让推送器指向你的 Worker：修改 `scripts/residential_push.py` 中的 `WORKER_BASE`。
 4. 在家里的设备上，把你的 `PUSH_TOKEN` 写入运行推送器的账号的 `TVPI_PUSH_TOKEN` 环境变量（Windows 用户环境变量；systemd 下使用仅自己可读的 `EnvironmentFile=`），不要写在命令行里，以免被 shell 历史记录保存。然后按计划运行 `python3 scripts/residential_push.py`（需要 Python 3.10+，Windows 上通常用 `py -3` 代替 `python3`；任务计划程序、cron 或 systemd timer），约每 12 分钟一次，同一时间只运行一个。`scripts/` 中的安装脚本用于为维护者的 Worker 配置志愿者 runner（预构建推送器、需维护者批准的凭据），不适用于自托管副本。
 5. 在同一网络上的原生播放器中添加 `https://<你的-worker>/playlist.m3u`。
+6. 可选，用于从其他网络观看：先把环境变量 `TVPI_RELAY_PUBLIC_ORIGIN` 设为隧道的公共地址（启动时读取；修改后需重启 relay），再在推送器旁运行 `scripts/residential_relay.py`，让隧道指向 `127.0.0.1:8787`，并在 `worker/` 目录中用同一地址执行 `npx wrangler secret put RELAY_ORIGIN`。见 [Relay](#relay)。
 
 ## 备注
 
