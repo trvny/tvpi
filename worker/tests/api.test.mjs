@@ -120,7 +120,7 @@ test("unknown slug never consults the relay", async () => {
   env.RELAY_ORIGIN = "https://relay-unknown.example";
   await withFetch(async () => new Response("nope", { status: 404 }), async (fetches) => {
     await tvpi.fetch(new Request(ORIGIN + "/robots.m3u8"), env, ctx).catch(() => null);
-    assert.ok(!fetches.some((u) => u.startsWith("https://relay-unknown.example")));
+    assert.ok(!fetches.some((u) => new URL(u).hostname === "relay-unknown.example"));
   });
 });
 
@@ -129,7 +129,7 @@ test("relay down, timing out or unset: existing pushed-manifest path", async () 
     const { env } = environment();
     if (relay) env.RELAY_ORIGIN = relay;
     await withFetch(async (url) => {
-      if (url.startsWith("https://relay-timeout.example")) {
+      if (new URL(url).hostname === "relay-timeout.example") {
         throw new DOMException("timeout", "TimeoutError");
       }
       return new Response("down", { status: 502 });
