@@ -33,6 +33,7 @@ import http.client
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -484,6 +485,20 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.close_connection = True
 
 
+class RelayServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second relay (even an older build that sets it)
+    # bind the same port and silently share it. Claim it exclusively there instead.
+    # Elsewhere keep SO_REUSEADDR: it only allows rebinding past TIME_WAIT on restart.
+    allow_reuse_address = sys.platform != "win32"
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
+
+
 def main() -> int:
     host = os.environ.get("TVPI_RELAY_HOST", "127.0.0.1")
     port = int(os.environ.get("TVPI_RELAY_PORT", "8787"))
@@ -492,7 +507,7 @@ def main() -> int:
 
     relay = Relay(origin, max_streams)
     RelayHandler.relay = relay
-    server = ThreadingHTTPServer((host, port), RelayHandler)
+    server = RelayServer((host, port), RelayHandler)
 
     def warm_up() -> None:
         # Resolve every channel up front: the Worker's per-channel probe has only a
@@ -501,7 +516,6 @@ def main() -> int:
             channel.resolve()
 
     threading.Thread(target=warm_up, daemon=True).start()
-    server.daemon_threads = True
     print(
         f"relay on {host}:{port}, public {origin}, max {max_streams} streams",
         file=sys.stderr,
