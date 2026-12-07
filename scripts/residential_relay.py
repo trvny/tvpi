@@ -74,6 +74,10 @@ PLAYLIST_TYPE = "application/vnd.apple.mpegurl"
 GZIP_MIN_BYTES = 1024
 SEGMENT_CACHE_CONTROL = "public, max-age=600"
 STATS_INTERVAL_SECONDS = 60
+TOKEN_COMPONENT_RE = re.compile(r"[A-Za-z0-9_=-]{20,}")
+# Known media suffixes use the segment slot pool; anything else (playlists,
+# extensionless URLs) the small playlist pool, so a playlist can't be starved.
+MEDIA_SUFFIXES = (".m4s", ".ts", ".mp4", ".m4a", ".m4v", ".aac", ".vtt", ".key")
 ATTRIBUTE_RE = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 
 MASTER_PATH_RE = re.compile(r"^/([a-z0-9]+)\.m3u8$")
@@ -115,7 +119,10 @@ def source_tag(base: str) -> str:
     it survives token rotation (only the last path component changes).
     """
     parts = urllib.parse.urlsplit(base)
-    source = parts.netloc + parts.path.rstrip("/").rsplit("/", 1)[0]
+    # Drop token-like components wherever they sit (`.../<token>/` or
+    # `.../<token>/156/`); stream ids and dates stay, so sources still differ.
+    kept = [p for p in parts.path.split("/") if not TOKEN_COMPONENT_RE.fullmatch(p)]
+    source = parts.netloc + "/".join(kept)
     return hashlib.sha256(source.encode()).hexdigest()[:8]
 
 
@@ -603,7 +610,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         # Playlists use their own pool: small, unthrottled and needed to start or
         # downshift, so throttled segments must never starve them.
         path = urllib.parse.urlsplit(rel or target or "").path.lower()
-        slots = relay.playlist_slots if path.endswith(".m3u8") else relay.slots
+        slots = relay.slots if path.endswith(MEDIA_SUFFIXES) else relay.playlist_slots
         if not slots.acquire(timeout=SLOT_WAIT_SECONDS):
             self._text(503, "relay busy\n", head)
             return

@@ -399,8 +399,13 @@ class Handler(RelayServerCase):
         self.assertNotIn(rr.source_tag(BASE_A).encode(), body)
 
     def test_source_tag_ignores_token_only(self) -> None:
-        rotated = BASE_B.replace("TOKEN_B", "TOKEN_C")
-        self.assertEqual(rr.source_tag(BASE_B), rr.source_tag(rotated))
+        live = "https://cdn.tvp.pl/token/video/live/51696820/20261207/1542280677/"
+        for suffix in ("{}/", "{}/156/"):  # token last, or before a sub-path
+            old = live + suffix.format("a" * 40)
+            new = live + suffix.format("Zb-_9" * 8)
+            self.assertEqual(rr.source_tag(old), rr.source_tag(new))
+        other = live.replace("51696820", "51689486") + "a" * 40 + "/"
+        self.assertNotEqual(rr.source_tag(live + "a" * 40 + "/"), rr.source_tag(other))
         self.assertNotEqual(rr.source_tag(BASE_A), rr.source_tag(BASE_B))
 
     def test_segment_streamed(self) -> None:
@@ -425,10 +430,13 @@ class Handler(RelayServerCase):
         _, segment, _ = self.get(segment_path + rr.source_tag(BASE_B))
         self.assertEqual(segment["Cache-Control"], rr.SEGMENT_CACHE_CONTROL)
         # Untagged or tagged for another source: served, never cached.
-        _, untagged, _ = self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
-        self.assertEqual(untagged["Cache-Control"], "no-store")
-        _, stale, _ = self.get(segment_path + rr.source_tag(BASE_A))
-        self.assertEqual(stale["Cache-Control"], "no-store")
+        for path in (
+            "/tvpinfo/p/segments/1/video-2/seg_1.m4s",
+            segment_path + rr.source_tag(BASE_A),
+        ):
+            status, headers, body = self.get(path)
+            self.assertEqual((status, body), (200, b"\x00\x01segment"))
+            self.assertEqual(headers["Cache-Control"], "no-store")
         _, playlist, _ = self.get("/tvpinfo/p/video-2.m3u8")
         self.assertEqual(playlist["Cache-Control"], "no-store")
         _, master, _ = self.get("/tvpinfo.m3u8")
@@ -484,8 +492,9 @@ class Handler(RelayServerCase):
                 segment = "/tvpinfo/p/segments/1/video-2/seg_1.m4s"
                 self.assertEqual(self.get(segment)[0], 503)
                 self.assertEqual(self.opener.urls, [])
-                # Playlists never wait on segment slots.
+                # Playlists (and extensionless URLs) never wait on segment slots.
                 self.assertEqual(self.get("/tvpinfo/p/video-2.m3u8")[0], 200)
+                self.assertNotEqual(self.get("/tvpinfo/p/video-2")[0], 503)
         finally:
             for _ in range(2):
                 self.relay.slots.release()
