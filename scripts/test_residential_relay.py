@@ -176,6 +176,32 @@ class Egress(unittest.TestCase):
         expected = (4 * 5 * 40_000 - rr.CHUNK_BYTES) / 400_000
         self.assertGreater(elapsed, expected * 0.8)
 
+    def test_low_cap_uses_small_pieces(self) -> None:
+        limiter = rr.EgressLimiter(12_500)  # 0.1 Mb/s
+        self.assertLessEqual(limiter.piece, 12_500 / 4 + 1)
+        self.assertLessEqual(limiter.capacity, 12_500)
+
+    def test_refund_returns_tokens(self) -> None:
+        limiter = rr.EgressLimiter(100_000, burst_seconds=0.1)
+        limiter.take(10_000)
+        limiter.refund(10_000)
+        start = time.monotonic()
+        limiter.take(10_000)  # back within the burst: no wait
+        self.assertLess(time.monotonic() - start, 0.05)
+
+    def test_accepts_gzip(self) -> None:
+        self.assertTrue(rr.accepts_gzip("gzip, deflate, br"))
+        self.assertTrue(rr.accepts_gzip("br;q=1.0, gzip;q=0.5"))
+        self.assertTrue(rr.accepts_gzip("*"))
+        self.assertFalse(rr.accepts_gzip("gzip;q=0, identity;q=1"))
+        self.assertFalse(rr.accepts_gzip("*;q=0"))
+        self.assertFalse(rr.accepts_gzip("identity"))
+        self.assertFalse(rr.accepts_gzip(""))
+
+    def test_bandwidth_ignores_quoted_values(self) -> None:
+        tag = '#EXT-X-STREAM-INF:NAME="x,BANDWIDTH=1",BANDWIDTH=6000000'
+        self.assertEqual(rr.bandwidth_of(tag), 6_000_000)
+
     def test_unlimited_never_sleeps(self) -> None:
         limiter = rr.EgressLimiter(0)
         start = time.monotonic()
@@ -189,6 +215,8 @@ class Egress(unittest.TestCase):
             "#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1920x1080\nhd.m3u8\n"
             "#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\nmid.m3u8\n"
             '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"\n'
+            '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=900000,URI="hd-iframe.m3u8"\n'
+            '#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=90000,URI="low-iframe.m3u8"\n'
             "#EXT-X-STREAM-INF:BANDWIDTH=800000\nlow.m3u8\n"
         )
         capped = rr.limit_variants(master, 3_500_000)
@@ -201,6 +229,8 @@ class Egress(unittest.TestCase):
         lowest_only = rr.limit_variants(master, 100)  # never empties the master
         self.assertIn("low.m3u8", lowest_only)
         self.assertNotIn("mid.m3u8", lowest_only)
+        self.assertNotIn("hd-iframe", lowest_only)  # I-frame entries capped too
+        self.assertIn("low-iframe", lowest_only)
 
 
 class Rewrite(unittest.TestCase):
@@ -362,7 +392,9 @@ class Handler(RelayServerCase):
         self.get("/tvpinfo.m3u8")
         status, _, body = self.get("/tvpinfo/p/video-2.m3u8")
         self.assertEqual(status, 200)
-        self.assertIn(b"\nsegments/1/video-2/seg_1.m4s\n", body)  # relative to /p/
+        # Relative to /p/, tagged with the upstream source as a CDN cache key.
+        self.assertIn(b"\nsegments/1/video-2/seg_1.m4s?s=3\n", body)
+        self.assertIn(b'URI="segments/1/video-2/init.mp4?s=3"', body)
         self.assertEqual(
             self.opener.urls, [BASE_A + "video-2.m3u8", BASE_B + "video-2.m3u8"]
         )
@@ -394,6 +426,15 @@ class Handler(RelayServerCase):
         _, error, _ = self.get("/nope.m3u8")
         self.assertEqual(error["Cache-Control"], "no-store")
 
+    def test_close_delimited_segment_is_not_cacheable(self) -> None:
+        self.get("/tvpinfo.m3u8")
+        resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
+        body = FakeResponse(b"\x00\x01segment", "video/mp4")
+        del body.headers["Content-Length"]
+        with mock.patch.object(self.opener, "open", return_value=body):
+            _, headers, _ = self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+
     def test_playlists_gzip_when_accepted(self) -> None:
         url = f"http://127.0.0.1:{self.port}/tvpinfo.m3u8"
         request = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
@@ -413,22 +454,30 @@ class Handler(RelayServerCase):
         self.get("/tvpinfo.m3u8")
         resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
         self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
+        for _ in range(100):  # the handler records after its last write
+            if self.relay.stats.active == 0:
+                break
+            time.sleep(0.01)
         media, playlists, peak = self.relay.stats.take_snapshot()
         self.assertEqual(media, len(b"\x00\x01segment"))
         self.assertGreater(playlists, 0)
         self.assertEqual(peak, 1)
 
-    def test_busy_relay_answers_503(self) -> None:
+    def test_busy_relay_answers_503_but_playlists_pass(self) -> None:
         self.get("/tvpinfo.m3u8")
+        resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
         for _ in range(2):
             self.assertTrue(self.relay.slots.acquire(timeout=1))
         try:
             with mock.patch.object(rr, "SLOT_WAIT_SECONDS", 0.05):
-                self.assertEqual(self.get("/tvpinfo/p/video-2.m3u8")[0], 503)
+                segment = "/tvpinfo/p/segments/1/video-2/seg_1.m4s"
+                self.assertEqual(self.get(segment)[0], 503)
+                self.assertEqual(self.opener.urls, [])
+                # Playlists never wait on segment slots.
+                self.assertEqual(self.get("/tvpinfo/p/video-2.m3u8")[0], 200)
         finally:
             for _ in range(2):
                 self.relay.slots.release()
-        self.assertEqual(self.opener.urls, [])
 
     def test_rejections(self) -> None:
         self.assertEqual(self.get("/tvpinfo/p/../secret")[0], 400)

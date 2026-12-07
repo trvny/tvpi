@@ -141,10 +141,13 @@ their player picks (TVP Info: 1080p is 8.4 Mb/s).
 `TVPI_RELAY_MAX_MBPS` caps the media sent to all viewers together (default:
 no cap); players then drop to a lower quality instead of saturating the home
 line. `TVPI_RELAY_MAX_VARIANT_KBPS` hides variants above a bitrate (default:
-all), and `TVPI_RELAY_MAX_STREAMS` caps concurrent upstream transfers
-(default 24). Segments are sent with `Cache-Control: public, max-age=600`, so
-a CDN Cache Rule on the tunnel hostname (everything except `.m3u8`) serves
-repeats without touching the home upload.
+all; the lowest variant always stays, even above the ceiling), and
+`TVPI_RELAY_MAX_STREAMS` caps concurrent proxied segment transfers
+(default 24; playlists don't count). Complete `/p/` segments (200 with a
+`Content-Length`) are sent with `Cache-Control: public, max-age=600`; all
+else is `no-store`. A CDN Cache Rule on the tunnel hostname that excludes
+`.m3u8` and respects origin cache headers then serves repeats without
+touching the home upload.
 
 ## Setup
 

@@ -142,10 +142,13 @@ adresy TVP bezpośrednio. Każdy widz to
 Info: 1080p to 8,4 Mb/s). `TVPI_RELAY_MAX_MBPS` ogranicza łączny strumień do
 wszystkich widzów (domyślnie bez limitu); odtwarzacze schodzą wtedy na niższą
 jakość, zamiast zapychać domowe łącze. `TVPI_RELAY_MAX_VARIANT_KBPS` ukrywa
-warianty powyżej danego bitrate (domyślnie wszystkie), a
-`TVPI_RELAY_MAX_STREAMS` ogranicza równoległe pobrania (domyślnie 24).
-Segmenty idą z `Cache-Control: public, max-age=600`, więc reguła cache CDN na
-hoście tunelu (wszystko poza `.m3u8`) obsługuje powtórki bez domowego uploadu.
+warianty powyżej danego bitrate (domyślnie wszystkie; najniższy wariant
+zostaje zawsze, nawet ponad limitem), a `TVPI_RELAY_MAX_STREAMS` ogranicza
+równoległe przesyłanie segmentów (domyślnie 24; playlist nie liczy). Pełne
+segmenty z `/p/` (200 z `Content-Length`) idą z
+`Cache-Control: public, max-age=600`, wszystko inne z `no-store`. Reguła cache
+CDN na hoście tunelu, która pomija `.m3u8` i respektuje nagłówki z originu,
+obsługuje wtedy powtórki bez domowego uploadu.
 
 ## Konfiguracja
 

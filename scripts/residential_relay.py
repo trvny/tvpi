@@ -72,7 +72,7 @@ PLAYLIST_TYPE = "application/vnd.apple.mpegurl"
 GZIP_MIN_BYTES = 1024
 SEGMENT_CACHE_CONTROL = "public, max-age=600"
 STATS_INTERVAL_SECONDS = 60
-BANDWIDTH_RE = re.compile(r"[:,]BANDWIDTH=(\d+)")
+ATTRIBUTE_RE = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 
 MASTER_PATH_RE = re.compile(r"^/([a-z0-9]+)\.m3u8$")
 RELATIVE_PATH_RE = re.compile(r"^/([a-z0-9]+)/p/(.+)$")
@@ -239,15 +239,28 @@ class EgressLimiter:
     """Token bucket shared by every media transfer (rate <= 0: unlimited).
 
     Each caller reserves its bytes and then sleeps off its own debt outside the
-    lock, so concurrent viewers split the rate roughly evenly.
+    lock, so concurrent viewers split the rate roughly evenly. Writers send at
+    most `piece` bytes per reservation, so even a low cap never bursts more than
+    about a quarter second of its rate at once.
     """
 
     def __init__(self, bytes_per_second: float, burst_seconds: float = 1.0) -> None:
         self.rate = bytes_per_second
-        self.capacity = max(bytes_per_second * burst_seconds, float(CHUNK_BYTES))
+        if bytes_per_second > 0:
+            self.piece = int(min(CHUNK_BYTES, max(1024.0, bytes_per_second / 4)))
+        else:
+            self.piece = CHUNK_BYTES
+        self.capacity = max(bytes_per_second * burst_seconds, float(self.piece))
         self._tokens = self.capacity
         self._updated = time.monotonic()
         self._lock = threading.Lock()
+
+    def refund(self, size: int) -> None:
+        """Return a reservation that was never sent (viewer went away)."""
+        if self.rate <= 0:
+            return
+        with self._lock:
+            self._tokens = min(self.capacity, self._tokens + size)
 
     def take(self, size: int) -> None:
         if self.rate <= 0:
@@ -297,10 +310,10 @@ def limit_variants(master: str, max_bandwidth: int) -> str:
         return master
     lines = master.splitlines()
     rates = [
-        int(match.group(1))
+        rate
         for line in lines
-        if line.startswith("#EXT-X-STREAM-INF")
-        and (match := BANDWIDTH_RE.search(line))
+        if line.startswith("#EXT-X-STREAM-INF:")
+        and (rate := bandwidth_of(line)) is not None
     ]
     if not rates:
         return master
@@ -311,13 +324,42 @@ def limit_variants(master: str, max_bandwidth: int) -> str:
         if skip_uri and line.strip() and not line.startswith("#"):
             skip_uri = False
             continue
-        if line.startswith("#EXT-X-STREAM-INF"):
-            match = BANDWIDTH_RE.search(line)
-            if match and int(match.group(1)) > ceiling:
-                skip_uri = True
+        if line.startswith(("#EXT-X-STREAM-INF:", "#EXT-X-I-FRAME-STREAM-INF:")):
+            rate = bandwidth_of(line)
+            if rate is not None and rate > ceiling:
+                # I-frame (trick-play) entries carry their URI as an attribute.
+                skip_uri = line.startswith("#EXT-X-STREAM-INF:")
                 continue
         out.append(line)
     return "\n".join(out) + "\n"
+
+
+def accepts_gzip(header: str) -> bool:
+    """True when Accept-Encoding allows gzip (q > 0, directly or through `*`)."""
+    qualities: dict[str, float] = {}
+    for item in header.split(","):
+        coding, _, params = item.strip().lower().partition(";")
+        quality = 1.0
+        for param in params.split(";"):
+            key, _, value = param.strip().partition("=")
+            if key == "q":
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+        if coding:
+            qualities[coding.strip()] = quality
+    if "gzip" in qualities:
+        return qualities["gzip"] > 0
+    return qualities.get("*", 0.0) > 0
+
+
+def bandwidth_of(tag: str) -> int | None:
+    """BANDWIDTH from an HLS attribute list, ignoring text inside quoted values."""
+    for name, value in ATTRIBUTE_RE.findall(tag.split(":", 1)[1] if ":" in tag else ""):
+        if name == "BANDWIDTH":
+            return int(value) if value.isdigit() else None
+    return None
 
 
 class Relay:
@@ -363,17 +405,27 @@ class Relay:
             return entry[1]
 
     def public_url(
-        self, slug: str, absolute: str, base: str, relative_dir: str | None = None
+        self,
+        slug: str,
+        absolute: str,
+        base: str,
+        relative_dir: str | None = None,
+        cache_tag: str | None = None,
     ) -> str:
         rel = absolute[len(base):] if absolute.startswith(base) else ""
         if rel and safe_relative_path(rel):
+            # Segments are CDN-cacheable by URL; tag them with the upstream source
+            # so a source switch that reuses a path can't serve the old bytes.
+            # The relay itself ignores the query.
+            is_media = not rel.lower().endswith(".m3u8")
+            suffix = f"?s={cache_tag}" if cache_tag is not None and is_media else ""
             short = rel[len(relative_dir):] if relative_dir is not None else ""
             if short and rel.startswith(relative_dir or "") and ":" not in short:
                 # Media playlists are fetched from /<slug>/p/<dir>, so a short
                 # relative URI resolves to the same public URL (~40% smaller).
                 # (A colon could read as a URI scheme; those stay absolute.)
-                return short
-            return f"{self.public_origin}/{slug}/p/{rel}"
+                return short + suffix
+            return f"{self.public_origin}/{slug}/p/{rel}{suffix}"
         # Outside the token directory or carrying a query: never expose it.
         return f"{self.public_origin}/{slug}/x/{self.alias(slug, absolute)}"
 
@@ -384,12 +436,14 @@ class Relay:
         playlist_url: str,
         base: str,
         relative_dir: str | None = None,
+        cache_tag: str | None = None,
     ) -> str:
         """Point every URI at the relay.
 
         `relative_dir` is the directory of the playlist's own `/p/` path; pass it
         only for playlists served there (never the master, which players reach
-        through the Worker's redirect and must get absolute URLs).
+        through the Worker's redirect and must get absolute URLs). `cache_tag`
+        (the upstream source) is appended to segment URLs as a CDN cache key.
         """
         out: list[str] = []
         for line in body.splitlines():
@@ -400,13 +454,17 @@ class Relay:
 
                 def replace(match: re.Match[str]) -> str:
                     absolute = urllib.parse.urljoin(playlist_url, match.group(1))
-                    url = self.public_url(slug, absolute, base, relative_dir)
+                    url = self.public_url(
+                        slug, absolute, base, relative_dir, cache_tag
+                    )
                     return f'URI="{url}"'
 
                 out.append(URI_ATTRIBUTE_RE.sub(replace, stripped))
             else:
                 absolute = urllib.parse.urljoin(playlist_url, stripped)
-                out.append(self.public_url(slug, absolute, base, relative_dir))
+                out.append(
+                    self.public_url(slug, absolute, base, relative_dir, cache_tag)
+                )
         return "\n".join(out) + "\n"
 
 
@@ -446,8 +504,8 @@ class RelayHandler(BaseHTTPRequestHandler):
         self, status: int, text: str, head: bool, content_type: str = "text/plain"
     ) -> None:
         data = text.encode("utf-8")
-        accepts = self.headers.get("Accept-Encoding", "").lower()
-        gzipped = len(data) >= GZIP_MIN_BYTES and "gzip" in accepts
+        accepts = self.headers.get("Accept-Encoding", "")
+        gzipped = len(data) >= GZIP_MIN_BYTES and accepts_gzip(accepts)
         if gzipped:
             data = gzip.compress(data, compresslevel=6)
         self.send_response(status)
@@ -528,9 +586,13 @@ class RelayHandler(BaseHTTPRequestHandler):
     ) -> None:
         """Fetch `base + rel` (one token refresh on 403/410) or an alias target."""
         relay = self.relay
-        if not relay.slots.acquire(timeout=SLOT_WAIT_SECONDS):
+        # Playlists skip the slot pool: they are small, unthrottled and needed to
+        # start or downshift, so throttled segments must never starve them.
+        is_playlist = (rel or target or "").lower().endswith(".m3u8")
+        if not is_playlist and not relay.slots.acquire(timeout=SLOT_WAIT_SECONDS):
             self._text(503, "relay busy\n", head)
             return
+        cache_tag = None if channel.source_index is None else str(channel.source_index)
         try:
             for attempt in (0, 1):
                 upstream = base + rel if rel is not None else target or ""
@@ -558,12 +620,15 @@ class RelayHandler(BaseHTTPRequestHandler):
                     self._text(502, "upstream failed\n", head)
                     return
                 with res:
-                    self._relay_response(channel.slug, base, upstream, res, head, rel)
+                    self._relay_response(
+                        channel.slug, base, upstream, res, head, rel, cache_tag
+                    )
                 return
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return  # viewer went away
         finally:
-            relay.slots.release()
+            if not is_playlist:
+                relay.slots.release()
 
     def _relay_response(
         self,
@@ -573,6 +638,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         res,
         head: bool,
         rel: str | None = None,
+        cache_tag: str | None = None,
     ) -> None:
         content_type = res.headers.get("Content-Type", "application/octet-stream")
         path = urllib.parse.urlsplit(upstream).path.lower()
@@ -598,6 +664,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 upstream,
                 base,
                 relative_dir if rel is not None else None,
+                cache_tag,
             )
             self._text(200, text, head, PLAYLIST_TYPE)
             return
@@ -610,8 +677,13 @@ class RelayHandler(BaseHTTPRequestHandler):
             if res.headers.get(name):
                 self.send_header(name, res.headers[name])
         # Segment paths carry no token and never change content, so a CDN may keep
-        # full copies; partial (206) and alias responses stay uncached.
-        cacheable = rel is not None and res.status == 200
+        # full copies. Partial (206), alias and close-delimited responses stay
+        # uncached: without a Content-Length a cut-off body would look complete.
+        cacheable = (
+            rel is not None
+            and res.status == 200
+            and bool(length_header and length_header.isdigit())
+        )
         self.send_header(
             "Cache-Control", SEGMENT_CACHE_CONTROL if cacheable else "no-store"
         )
@@ -623,18 +695,25 @@ class RelayHandler(BaseHTTPRequestHandler):
             return
         copied = 0
         stats = self.relay.stats
+        limiter = self.relay.limiter
         stats.transfer(+1)
         try:
             while chunk := res.read(CHUNK_BYTES):
-                self.relay.limiter.take(len(chunk))
-                self.wfile.write(chunk)
-                copied += len(chunk)
+                for start in range(0, len(chunk), limiter.piece):
+                    piece = chunk[start:start + limiter.piece]
+                    limiter.take(len(piece))
+                    try:
+                        self.wfile.write(piece)
+                    except OSError:
+                        limiter.refund(len(piece))  # never sent: free it for others
+                        raise
+                    copied += len(piece)
+                    stats.add(media=len(piece))  # per write: interval logs stay true
         except (OSError, http.client.HTTPException):
             self.close_connection = True  # headers already sent; just drop it
             return
         finally:
             stats.transfer(-1)
-            stats.add(media=copied)
         if length_header and length_header.isdigit() and copied != int(length_header):
             # Short upstream body: closing tells the client the response is truncated.
             self.close_connection = True
