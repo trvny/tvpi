@@ -129,7 +129,8 @@ zawsze wtedy, gdy chcesz oglądać.
 2. Utwórz własną bazę D1 i bucket R2, wpisz swoje account ID, ID bazy i nazwę
    bucketu do `worker/wrangler.jsonc`, załóż schemat D1
    (`wrangler d1 migrations apply <database_name> --remote`), ustaw losowy
-   sekret `PUSH_TOKEN` i wdróż Workera (`worker/`, poleceniem
+   sekret `PUSH_TOKEN` (`wrangler secret put PUSH_TOKEN`; `TVPI_PUSH_TOKEN`
+   pushera musi mieć tę samą wartość) i wdróż Workera (`worker/`, poleceniem
    `wrangler deploy`).
 3. Skieruj pusher na swojego Workera: zmień `WORKER_BASE` w
    `scripts/residential_push.py`.

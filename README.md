@@ -130,8 +130,9 @@ is on whenever you want to watch.
 2. Create your own D1 database and R2 bucket, put your account ID, database ID
    and bucket name into `worker/wrangler.jsonc`, apply the D1 schema
    (`wrangler d1 migrations apply <database_name> --remote`), set a random
-   `PUSH_TOKEN` secret, and deploy the Worker (`worker/`, via
-   `wrangler deploy`).
+   `PUSH_TOKEN` secret (`wrangler secret put PUSH_TOKEN`; the pusher's
+   `TVPI_PUSH_TOKEN` must hold the same value), and deploy the Worker
+   (`worker/`, via `wrangler deploy`).
 3. Point the pusher at your Worker: change `WORKER_BASE` in
    `scripts/residential_push.py`.
 4. On the home machine, put your `PUSH_TOKEN` into the `TVPI_PUSH_TOKEN`

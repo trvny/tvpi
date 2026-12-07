@@ -84,7 +84,7 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 需要一个 Cloudflare 账号，以及一台使用**波兰家庭网络**、在你观看时保持开机的设备。
 
 1. Fork 本仓库。
-2. 创建自己的 D1 数据库和 R2 bucket，把你的 account ID、数据库 ID 和 bucket 名称写入 `worker/wrangler.jsonc`，应用 D1 schema（`wrangler d1 migrations apply <database_name> --remote`），设置随机的 `PUSH_TOKEN` secret，然后部署 Worker（`worker/`，使用 `wrangler deploy`）。
+2. 创建自己的 D1 数据库和 R2 bucket，把你的 account ID、数据库 ID 和 bucket 名称写入 `worker/wrangler.jsonc`，应用 D1 schema（`wrangler d1 migrations apply <database_name> --remote`），设置随机的 `PUSH_TOKEN` secret（`wrangler secret put PUSH_TOKEN`；推送器的 `TVPI_PUSH_TOKEN` 必须是同一个值），然后部署 Worker（`worker/`，使用 `wrangler deploy`）。
 3. 让推送器指向你的 Worker：修改 `scripts/residential_push.py` 中的 `WORKER_BASE`。
 4. 在家里的设备上，把你的 `PUSH_TOKEN` 写入运行推送器的账号的 `TVPI_PUSH_TOKEN` 环境变量（Windows 用户环境变量；systemd 下使用仅自己可读的 `EnvironmentFile=`），不要写在命令行里，以免被 shell 历史记录保存。然后按计划运行 `python3 scripts/residential_push.py`（任务计划程序、cron 或 systemd timer），约每 12 分钟一次，同一时间只运行一个。`scripts/` 中的安装脚本用于为维护者的 Worker 配置志愿者 runner（预构建推送器、需维护者批准的凭据），不适用于自托管副本。
 5. 在同一网络上的原生播放器中添加 `https://<你的-worker>/playlist.m3u`。
