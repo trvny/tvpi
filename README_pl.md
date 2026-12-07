@@ -126,12 +126,20 @@ Potrzebne jest konto Cloudflare i komputer na **polskim łączu domowym**, włą
 zawsze wtedy, gdy chcesz oglądać.
 
 1. Zrób fork repozytorium.
-2. Utwórz własną bazę D1 i bucket R2, wpisz swoje account ID, ID bazy i nazwę
-   bucketu do `worker/wrangler.jsonc`, załóż schemat D1
-   (`wrangler d1 migrations apply <database_name> --remote`), ustaw losowy
-   sekret `PUSH_TOKEN` (`wrangler secret put PUSH_TOKEN`; `TVPI_PUSH_TOKEN`
-   pushera musi mieć tę samą wartość) i wdróż Workera (`worker/`, poleceniem
-   `wrangler deploy`).
+2. Utwórz własną bazę D1 i bucket R2, wpisz swoje account ID, nazwę i ID bazy
+   oraz nazwę bucketu do `worker/wrangler.jsonc`. Potem w katalogu `worker/`
+   (Wrangler jest lokalną zależnością deweloperską):
+
+   ```sh
+   npm ci
+   npx wrangler d1 migrations apply <database_name> --remote
+   npx wrangler secret put PUSH_TOKEN
+   npx wrangler deploy
+   ```
+
+   `PUSH_TOKEN` ma mieć losową wartość; `TVPI_PUSH_TOKEN` pushera musi być
+   taki sam.
+
 3. Skieruj pusher na swojego Workera: zmień `WORKER_BASE` w
    `scripts/residential_push.py`.
 4. Na komputerze domowym wpisz swój `PUSH_TOKEN` do zmiennej środowiskowej
@@ -140,7 +148,7 @@ zawsze wtedy, gdy chcesz oglądać.
    linii poleceń, którą zapamiętuje historia powłoki. Potem uruchamiaj
    `python3 scripts/residential_push.py` według harmonogramu (Harmonogram
    zadań, cron albo timer systemd), mniej więcej co 12 minut, jeden przebieg
-   naraz.
+   naraz. Wymaga Pythona 3.10 lub nowszego.
    Instalatory w `scripts/` konfigurują runnery wolontariuszy dla Workera
    opiekuna (gotowy pusher, poświadczenie zatwierdzane przez opiekuna); nie
    służą do własnej kopii.
@@ -152,9 +160,10 @@ zawsze wtedy, gdy chcesz oglądać.
 - Logotypy w tabeli są faviconami stron kanałów pobieranymi podczas renderowania.
   Badge **Stan** odpytuje Workera przez shields.io i może odświeżać się z
   opóźnieniem z powodu cache.
-- Tokeny TVP są krótkotrwałe. Worker uznaje wysłany manifest za świeży przez
-  15 minut, więc pusher musi działać cały czas; gdy przestanie, kanały w tym
-  czasie stracą aktualność.
+- Tokeny TVP są krótkotrwałe. Worker podaje wysłany manifest bezpośrednio
+  tylko przez 15 minut od wysłania; potem żądania idą łańcuchem awaryjnym,
+  który dla kanałów blokowanych geograficznie (wszystkich poza TVP Info)
+  zwykle ma tylko stare tokeny. Te kanały wymagają ciągle działającego pushera.
 - Gdy `generate.py` nie może uzyskać świeżego URL-a i nie ma zapisanej działającej
   wersji kanału, tworzy placeholder, aby reszta playlisty nadal mogła się zbudować.
 

@@ -127,12 +127,20 @@ You need a Cloudflare account and a machine on a **Polish home connection** that
 is on whenever you want to watch.
 
 1. Fork this repo.
-2. Create your own D1 database and R2 bucket, put your account ID, database ID
-   and bucket name into `worker/wrangler.jsonc`, apply the D1 schema
-   (`wrangler d1 migrations apply <database_name> --remote`), set a random
-   `PUSH_TOKEN` secret (`wrangler secret put PUSH_TOKEN`; the pusher's
-   `TVPI_PUSH_TOKEN` must hold the same value), and deploy the Worker
-   (`worker/`, via `wrangler deploy`).
+2. Create your own D1 database and R2 bucket, and put your account ID, the
+   database name and ID, and the bucket name into `worker/wrangler.jsonc`.
+   Then, from `worker/` (Wrangler is a local dev dependency):
+
+   ```sh
+   npm ci
+   npx wrangler d1 migrations apply <database_name> --remote
+   npx wrangler secret put PUSH_TOKEN
+   npx wrangler deploy
+   ```
+
+   Give `PUSH_TOKEN` a random value; the pusher's `TVPI_PUSH_TOKEN` must
+   match it.
+
 3. Point the pusher at your Worker: change `WORKER_BASE` in
    `scripts/residential_push.py`.
 4. On the home machine, put your `PUSH_TOKEN` into the `TVPI_PUSH_TOKEN`
@@ -140,7 +148,8 @@ is on whenever you want to watch.
    environment variable on Windows, an `EnvironmentFile=` readable only by you
    under systemd), not on the command line where shell history keeps it. Then
    run `python3 scripts/residential_push.py` on a timer (Task Scheduler, cron
-   or a systemd timer), about every 12 minutes, one run at a time.
+   or a systemd timer), about every 12 minutes, one run at a time. Needs
+   Python 3.10 or newer.
    The installers in `scripts/` set up volunteer runners for the maintainer's
    Worker (prebuilt pusher, maintainer-approved credential); they don't target
    a self-hosted copy.
@@ -152,9 +161,10 @@ is on whenever you want to watch.
 - Logos in the table are channel-site favicons fetched at render time; the
   **Status** badges ping the Worker live via shields.io and may take a moment to
   refresh due to badge caching.
-- TVP tokens are short-lived. The Worker treats a pushed manifest as fresh for
-  15 minutes, so the pusher must keep running; when it stops, the channels go
-  stale within that window.
+- TVP tokens are short-lived. The Worker serves a pushed manifest directly
+  only for 15 minutes after the push; after that requests go through the
+  fallback chain, which for geo-blocked channels (all except TVP Info) usually
+  holds only old tokens. Those channels need the pusher running continuously.
 - If `generate.py` can't get a fresh URL **and** has no cached one for a channel,
   it writes a placeholder stub so the rest of the playlist still builds.
 
