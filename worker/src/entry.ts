@@ -191,28 +191,32 @@ async function syncManifest(env: Env, slug: string, manifest: string | null): Pr
 }
 
 // Optional residential relay (scripts/residential_relay.py behind a tunnel). TVP tokens only
-// play from the IP that resolved them, so while the relay answers, channel endpoints redirect
-// there and every viewer streams through that one home connection. Health is cached per isolate.
+// play from the IP that resolved them, so while the relay serves a channel, its endpoints
+// redirect there and every viewer streams through that one home connection. The check is a
+// HEAD on the relay's own channel master (so a channel the relay can't resolve keeps the
+// pushed-manifest fallback), cached per isolate.
 const RELAY_HEALTH_TTL_MS = 30_000;
-const RELAY_HEALTH_TIMEOUT_MS = 1_500;
+const RELAY_HEALTH_TIMEOUT_MS = 3_000;
 const CHANNEL_SLUGS = new Set(CHANNELS.map((ch) => ch.slug));
 const relayHealth = new Map<string, { up: boolean; until: number }>();
 
-async function healthyRelay(env: Env): Promise<string | null> {
+async function healthyRelay(env: Env, slug: string): Promise<string | null> {
   const origin = (env.RELAY_ORIGIN ?? "").trim().replace(/\/+$/, "");
   if (!origin) return null;
-  const cached = relayHealth.get(origin);
+  const key = `${origin} ${slug}`;
+  const cached = relayHealth.get(key);
   if (cached && cached.until > Date.now()) return cached.up ? origin : null;
   let up = false;
   try {
-    const res = await fetch(`${origin}/healthz`, {
+    const res = await fetch(`${origin}/${slug}.m3u8`, {
+      method: "HEAD",
       signal: AbortSignal.timeout(RELAY_HEALTH_TIMEOUT_MS),
     });
     up = res.ok;
   } catch {
     up = false;
   }
-  relayHealth.set(origin, { up, until: Date.now() + RELAY_HEALTH_TTL_MS });
+  relayHealth.set(key, { up, until: Date.now() + RELAY_HEALTH_TTL_MS });
   return up ? origin : null;
 }
 
@@ -348,14 +352,18 @@ export default {
       });
     }
 
-    if (request.method === "GET" && /^\/[a-z0-9]+\.m3u8?$/.test(path)) {
+    const isRead = request.method === "GET" || request.method === "HEAD";
+    if (isRead && /^\/[a-z0-9]+\.m3u8?$/.test(path)) {
       const slug = path.slice(1).replace(/\.m3u8?$/, "");
-      const relay = CHANNEL_SLUGS.has(slug) ? await healthyRelay(env) : null;
+      const relay = CHANNEL_SLUGS.has(slug) ? await healthyRelay(env, slug) : null;
       if (relay) {
         const stream = path.endsWith(".m3u8")
           ? relayRedirect(relay, slug)
           : relayChannelPlaylist(url.origin, slug);
-        return withStreamDiscovery(stream);
+        const response = withStreamDiscovery(stream);
+        return request.method === "HEAD"
+          ? new Response(null, { status: response.status, headers: response.headers })
+          : response;
       }
     }
 

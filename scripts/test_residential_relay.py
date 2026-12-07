@@ -1,4 +1,7 @@
-"""Offline tests for residential_relay. Run: python -m unittest scripts/test_residential_relay.py"""
+"""Offline tests for residential_relay.
+
+Run: python -m unittest scripts/test_residential_relay.py
+"""
 from __future__ import annotations
 
 import io
@@ -10,6 +13,8 @@ import urllib.error
 import urllib.request
 from email.message import Message
 from http.server import ThreadingHTTPServer
+from typing import Any, cast
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -32,6 +37,8 @@ MEDIA = (
     "segments/1/video-2/seg_1.m4s\n"
     "#EXTINF:4.000,\n"
     "https://elsewhere.tvp.pl/ad/seg.m4s\n"
+    "#EXTINF:4.000,\n"
+    "segments/1/video-2/seg_2.m4s?sig=SECRET\n"
 )
 
 
@@ -40,26 +47,31 @@ def master_for(base: str) -> str:
 
 
 class FakeResolver:
-    def __init__(self, bases: list[str]) -> None:
+    def __init__(self, bases: list[str | None]) -> None:
         self.bases = bases
         self.calls: list[int | None] = []
 
-    def __call__(self, channel_id: str, preferred: int | None):
+    def __call__(self, _channel_id: str, preferred: int | None):
         self.calls.append(preferred)
         base = self.bases[min(len(self.calls) - 1, len(self.bases) - 1)]
+        if base is None:
+            return None
         return base + "master.m3u8", master_for(base), 3
 
 
-def resolved(channel: rr.Channel, force: bool = False) -> tuple[str, str]:
-    current = channel.resolve(force=force)
+def resolved(channel: rr.Channel, stale_base: str | None = None) -> tuple[str, str]:
+    current = channel.resolve(stale_base=stale_base)
     assert current is not None
     return current
 
 
-def make_relay(bases: list[str]) -> tuple[rr.Relay, FakeResolver]:
+def make_relay(
+    bases: list[str | None], max_streams: int = 4
+) -> tuple[rr.Relay, FakeResolver]:
     resolver = FakeResolver(bases)
     channel = rr.Channel("tvpinfo", "399699", resolver=resolver)
-    return rr.Relay(ORIGIN, max_streams=4, channels={"tvpinfo": channel}), resolver
+    relay = rr.Relay(ORIGIN, max_streams=max_streams, channels={"tvpinfo": channel})
+    return relay, resolver
 
 
 class PathRules(unittest.TestCase):
@@ -73,16 +85,27 @@ class PathRules(unittest.TestCase):
 
     def test_safe_relative_path(self) -> None:
         self.assertTrue(rr.safe_relative_path("segments/1/video-2/seg_1.m4s"))
-        self.assertTrue(rr.safe_relative_path("video-2.m3u8?x=1"))
-        for bad in ("", "/etc/passwd", "../x", "a/../../x", "a/%2e%2e/x", "a//b",
-                    "https://evil.com/x", "a\\b", "a/%5Cb"):
+        for bad in (
+            "",
+            "/etc/passwd",
+            "../x",
+            "a/../../x",
+            "a/%2e%2e/x",
+            "a//b",
+            "https://evil.com/x",
+            "a\\b",
+            "a/%5Cb",
+            "video-2.m3u8?sig=x",
+        ):
             self.assertFalse(rr.safe_relative_path(bad), bad)
 
     def test_manifest_base(self) -> None:
         self.assertEqual(rr.manifest_base(MASTER_A), BASE_A)
 
     def test_redirects_are_not_followed(self) -> None:
-        self.assertIsNone(rr._NoRedirect().redirect_request(None, None, 302, "", {}, "https://x"))
+        handler = rr._NoRedirect()
+        result = handler.redirect_request(None, None, 302, "", {}, "https://x")
+        self.assertIsNone(result)
 
 
 class Rewrite(unittest.TestCase):
@@ -95,28 +118,39 @@ class Rewrite(unittest.TestCase):
         self.assertIn(f'URI="{ORIGIN}/tvpinfo/p/audio-1.m3u8"', out)
         self.assertIn(f"{ORIGIN}/tvpinfo/p/video-2.m3u8", out)
 
-    def test_media_relative_and_foreign_uris(self) -> None:
+    def test_media_relative_foreign_and_query_uris(self) -> None:
         relay, _ = make_relay([BASE_A])
         out = relay.rewrite_playlist("tvpinfo", MEDIA, BASE_A + "video-2.m3u8", BASE_A)
         self.assertIn(f'URI="{ORIGIN}/tvpinfo/p/segments/1/video-2/init.mp4"', out)
         self.assertIn(f"{ORIGIN}/tvpinfo/p/segments/1/video-2/seg_1.m4s", out)
-        self.assertIn(f"{ORIGIN}/tvpinfo/x/", out)
         self.assertNotIn("elsewhere", out)
-        key = out.split(f"{ORIGIN}/tvpinfo/x/")[1].split()[0]
-        self.assertEqual(relay.lookup_alias("tvpinfo", key), "https://elsewhere.tvp.pl/ad/seg.m4s")
-        self.assertIsNone(relay.lookup_alias("tvp1", key))
+        self.assertNotIn("SECRET", out)
+        keys = [line.rsplit("/", 1)[1] for line in out.splitlines() if "/x/" in line]
+        self.assertEqual(len(keys), 2)
+        foreign = "https://elsewhere.tvp.pl/ad/seg.m4s"
+        self.assertEqual(relay.lookup_alias("tvpinfo", keys[0]), foreign)
+        self.assertIsNone(relay.lookup_alias("tvp1", keys[0]))
 
     def test_public_urls_survive_token_rotation(self) -> None:
         relay, resolver = make_relay([BASE_A, BASE_B])
         channel = relay.channels["tvpinfo"]
         base_a, master_a = resolved(channel)
-        base_b, master_b = resolved(channel, force=True)
+        base_b, master_b = resolved(channel, stale_base=base_a)
         self.assertNotEqual(base_a, base_b)
         self.assertEqual(
             relay.rewrite_playlist("tvpinfo", master_a, base_a, base_a),
             relay.rewrite_playlist("tvpinfo", master_b, base_b, base_b),
         )
         self.assertEqual(resolver.calls, [None, 3])  # source index stays sticky
+
+    def test_concurrent_stale_reports_refresh_once(self) -> None:
+        relay, resolver = make_relay([BASE_A, BASE_B, "https://cdn-c.tvp.pl/x/"])
+        channel = relay.channels["tvpinfo"]
+        base_a, _ = resolved(channel)
+        resolved(channel, stale_base=base_a)
+        base, _ = resolved(channel, stale_base=base_a)  # already replaced
+        self.assertEqual(base, BASE_B)
+        self.assertEqual(len(resolver.calls), 2)
 
 
 class FakeResponse(io.BytesIO):
@@ -129,15 +163,17 @@ class FakeResponse(io.BytesIO):
 
 
 class FakeOpener:
-    """403 for the first token, real bodies for the second."""
+    """403 for any URL containing a token in `forbidden`, real bodies otherwise."""
 
-    def __init__(self) -> None:
+    def __init__(self, forbidden: tuple[str, ...] = ("TOKEN_A",)) -> None:
+        self.forbidden = forbidden
         self.urls: list[str] = []
 
     def open(self, request: urllib.request.Request, timeout: float = 0):
+        del timeout
         url = request.full_url
         self.urls.append(url)
-        if "TOKEN_A" in url:
+        if any(token in url for token in self.forbidden):
             raise urllib.error.HTTPError(url, 403, "Forbidden", Message(), None)
         if url.endswith(".m3u8"):
             return FakeResponse(MEDIA.encode(), "application/vnd.apple.mpegurl")
@@ -145,20 +181,21 @@ class FakeOpener:
 
 
 class Handler(unittest.TestCase):
+    bases: list[str | None] = [BASE_A, BASE_B]
+    forbidden: tuple[str, ...] = ("TOKEN_A",)
+
     def setUp(self) -> None:
-        self.relay, self.resolver = make_relay([BASE_A, BASE_B])
-        self.opener = FakeOpener()
-        self._orig_opener = rr.OPENER
-        rr.OPENER = self.opener
+        self.relay, self.resolver = make_relay(self.bases, max_streams=2)
+        self.opener = FakeOpener(self.forbidden)
+        patcher = mock.patch.object(rr, "OPENER", self.opener)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         handler = type("H", (rr.RelayHandler,), {"relay": self.relay})
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), cast(Any, handler))
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def tearDown(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-        rr.OPENER = self._orig_opener
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
 
     def get(self, path: str) -> tuple[int, dict[str, str], bytes]:
         url = f"http://127.0.0.1:{self.port}{path}"
@@ -166,7 +203,8 @@ class Handler(unittest.TestCase):
             with urllib.request.urlopen(url, timeout=5) as res:
                 return res.status, dict(res.headers), res.read()
         except urllib.error.HTTPError as exc:
-            return exc.code, dict(exc.headers), exc.read()
+            with exc:
+                return exc.code, dict(exc.headers), exc.read()
 
     def test_healthz_and_cors(self) -> None:
         status, headers, body = self.get("/healthz")
@@ -184,14 +222,28 @@ class Handler(unittest.TestCase):
         status, _, body = self.get("/tvpinfo/p/video-2.m3u8")
         self.assertEqual(status, 200)
         self.assertIn(f"{ORIGIN}/tvpinfo/p/segments/1/video-2/seg_1.m4s".encode(), body)
-        self.assertEqual(self.opener.urls, [BASE_A + "video-2.m3u8", BASE_B + "video-2.m3u8"])
+        self.assertEqual(
+            self.opener.urls, [BASE_A + "video-2.m3u8", BASE_B + "video-2.m3u8"]
+        )
 
     def test_segment_streamed(self) -> None:
         self.get("/tvpinfo.m3u8")
-        self.relay.channels["tvpinfo"].resolve(force=True)  # move to TOKEN_B
+        resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
         status, headers, body = self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
         self.assertEqual((status, body), (200, b"\x00\x01segment"))
         self.assertEqual(headers["Content-Type"], "video/mp4")
+
+    def test_busy_relay_answers_503(self) -> None:
+        self.get("/tvpinfo.m3u8")
+        for _ in range(2):
+            self.assertTrue(self.relay.slots.acquire(timeout=1))
+        try:
+            with mock.patch.object(rr, "SLOT_WAIT_SECONDS", 0.05):
+                self.assertEqual(self.get("/tvpinfo/p/video-2.m3u8")[0], 503)
+        finally:
+            for _ in range(2):
+                self.relay.slots.release()
+        self.assertEqual(self.opener.urls, [])
 
     def test_rejections(self) -> None:
         self.assertEqual(self.get("/tvpinfo/p/../secret")[0], 400)
@@ -199,6 +251,23 @@ class Handler(unittest.TestCase):
         self.assertEqual(self.get("/nope.m3u8")[0], 404)
         self.assertEqual(self.get("/tvpinfo/x/doesnotexist1")[0], 404)
         self.assertEqual(self.opener.urls, [])
+
+
+class FailedRefresh(Handler):
+    """Token rejected and the refresh fails: exactly one upstream try, then 403."""
+
+    bases = [BASE_A, None]
+    forbidden = ("TOKEN_A", "TOKEN_B")
+
+    def test_expired_token_is_re_resolved_once(self) -> None:
+        self.get("/tvpinfo.m3u8")
+        status, _, _ = self.get("/tvpinfo/p/video-2.m3u8")
+        self.assertEqual(status, 403)
+        self.assertEqual(self.opener.urls, [BASE_A + "video-2.m3u8"])
+        self.assertEqual(len(self.resolver.calls), 2)
+
+    def test_segment_streamed(self) -> None:
+        self.skipTest("covered by Handler")
 
 
 if __name__ == "__main__":

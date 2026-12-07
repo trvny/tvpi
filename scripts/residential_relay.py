@@ -10,8 +10,10 @@ Public URLs carry no tokens. A channel is `/<slug>.m3u8`; everything below it
 is `/<slug>/p/<path relative to the channel's current tokenized directory>`,
 joined onto the current token on every request, so a long session keeps
 playing after the relay re-resolves a fresh token. URIs outside that directory
-get a short-lived id (`/<slug>/x/<id>`). Only https URLs on tvp.pl hosts are
-ever fetched; upstream redirects are not followed.
+or with a query string get a short-lived id (`/<slug>/x/<id>`). Only https URLs
+on tvp.pl hosts are fetched by the relay itself; its upstream redirects are not
+followed. (Channel resolution reuses residential_push.fetch_hls, which talks to
+the TVP API exactly like the pusher does.)
 
 Expose it with a tunnel (for example cloudflared) pointing at the bound port.
 
@@ -53,6 +55,7 @@ ALIAS_TTL_SECONDS = 30 * 60
 PLAYLIST_LIMIT_BYTES = 2 * 1024 * 1024
 CHUNK_BYTES = 64 * 1024
 UPSTREAM_TIMEOUT_SECONDS = 10
+DOWNSTREAM_TIMEOUT_SECONDS = 30
 SLOT_WAIT_SECONDS = 2
 PLAYLIST_TYPE = "application/vnd.apple.mpegurl"
 
@@ -70,14 +73,18 @@ def allowed_upstream(url: str) -> bool:
     except ValueError:
         return False
     host = (parsed.hostname or "").lower()
-    return parsed.scheme == "https" and (host == "tvp.pl" or host.endswith(".tvp.pl"))
+    return parsed.scheme == "https" and (
+        host == "tvp.pl" or host.endswith(".tvp.pl")
+    )
 
 
 def safe_relative_path(rel: str) -> bool:
     """Reject anything that could escape the channel's tokenized directory."""
     if not rel or rel.startswith("/") or "\\" in rel or "://" in rel:
         return False
-    path = urllib.parse.unquote(rel.split("?", 1)[0])
+    if "?" in rel or "#" in rel:
+        return False
+    path = urllib.parse.unquote(rel)
     if "\\" in path:
         return False
     return all(part not in ("", ".", "..") for part in path.split("/"))
@@ -116,7 +123,9 @@ OPENER = urllib.request.build_opener(_NoRedirect)
 class Channel:
     """Current tokenized location of one channel, refreshed on demand."""
 
-    def __init__(self, slug: str, channel_id: str, resolver: Resolver = fetch_hls) -> None:
+    def __init__(
+        self, slug: str, channel_id: str, resolver: Resolver = fetch_hls
+    ) -> None:
         self.slug = slug
         self.channel_id = channel_id
         self._resolver = resolver
@@ -131,22 +140,28 @@ class Channel:
             return None
         return self.base, self.master
 
-    def resolve(self, force: bool = False) -> tuple[str, str] | None:
-        """Return (tokenized base directory, normalized master), refreshing when stale."""
+    def resolve(self, stale_base: str | None = None) -> tuple[str, str] | None:
+        """Return (tokenized base directory, normalized master).
+
+        Refreshes when the cache is older than RESOLVE_TTL_SECONDS, or when the
+        caller saw `stale_base` fail and nobody has replaced it in the meantime.
+        """
         with self._lock:
             current = self._current()
             fresh = time.monotonic() - self.resolved_at < RESOLVE_TTL_SECONDS
-            if current and fresh and not force:
+            if stale_base is not None and current and current[0] != stale_base:
+                return current  # another request already refreshed it
+            if current and fresh and stale_base is None:
                 return current
             resolved = self._resolver(self.channel_id, self.source_index)
             if not resolved:
-                return None if force else current
+                return None if stale_base is not None else current
             _, manifest, index = resolved
             base = manifest_base(manifest)
             if not base or not allowed_upstream(base):
                 print(f"[{self.slug}] resolved base rejected", file=sys.stderr)
-                return None if force else current
-            # Keep the source sticky so variants and segment numbering don't jump mid-session.
+                return None if stale_base is not None else current
+            # Sticky source: variants and segment numbering stay stable mid-session.
             self.source_index = index
             self.base = base
             self.master = manifest
@@ -184,19 +199,24 @@ class Relay:
             return key
 
     def lookup_alias(self, slug: str, key: str) -> str | None:
+        now = time.monotonic()
         with self._alias_lock:
             entry = self._aliases.get(key)
-        if not entry or entry[0] != slug or entry[2] < time.monotonic():
-            return None
-        return entry[1]
+            if not entry or entry[0] != slug or entry[2] < now:
+                return None
+            self._aliases[key] = (slug, entry[1], now + ALIAS_TTL_SECONDS)
+            return entry[1]
 
     def public_url(self, slug: str, absolute: str, base: str) -> str:
         rel = absolute[len(base):] if absolute.startswith(base) else ""
         if rel and safe_relative_path(rel):
             return f"{self.public_origin}/{slug}/p/{rel}"
+        # Outside the token directory or carrying a query: never expose it.
         return f"{self.public_origin}/{slug}/x/{self.alias(slug, absolute)}"
 
-    def rewrite_playlist(self, slug: str, body: str, playlist_url: str, base: str) -> str:
+    def rewrite_playlist(
+        self, slug: str, body: str, playlist_url: str, base: str
+    ) -> str:
         out: list[str] = []
         for line in body.splitlines():
             stripped = line.strip()
@@ -218,12 +238,14 @@ class Relay:
 class RelayHandler(BaseHTTPRequestHandler):
     server_version = "tvpi-relay"
     protocol_version = "HTTP/1.1"
+    timeout = DOWNSTREAM_TIMEOUT_SECONDS  # idle keep-alive and stalled writes
     relay: Relay
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        del format, args  # per-segment access logs would flood the log; masters are logged in _serve
+        del format, args  # per-segment logs would flood; masters logged in _serve
 
     def do_OPTIONS(self) -> None:  # noqa: N802
+        self._drop_request_body()
         self.send_response(204)
         self._cors()
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
@@ -237,10 +259,17 @@ class RelayHandler(BaseHTTPRequestHandler):
     def do_HEAD(self) -> None:  # noqa: N802
         self._serve(head=True)
 
+    def _drop_request_body(self) -> None:
+        # GET/HEAD/OPTIONS bodies are never read; don't let them poison keep-alive.
+        if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+
     def _cors(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
 
-    def _text(self, status: int, text: str, head: bool, content_type: str = "text/plain") -> None:
+    def _text(
+        self, status: int, text: str, head: bool, content_type: str = "text/plain"
+    ) -> None:
         data = text.encode("utf-8")
         self.send_response(status)
         self._cors()
@@ -252,6 +281,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def _serve(self, head: bool) -> None:
+        self._drop_request_body()
         relay = self.relay
         raw = self.path
         path_only = raw.split("?", 1)[0]
@@ -271,10 +301,11 @@ class RelayHandler(BaseHTTPRequestHandler):
                 return
             base, master = current
             print(f"[{channel.slug}] master served", file=sys.stderr)
-            self._text(200, relay.rewrite_playlist(channel.slug, master, base, base), head, PLAYLIST_TYPE)
+            body = relay.rewrite_playlist(channel.slug, master, base, base)
+            self._text(200, body, head, PLAYLIST_TYPE)
             return
 
-        match = RELATIVE_PATH_RE.match(raw)
+        match = RELATIVE_PATH_RE.match(path_only)
         if match:
             channel = relay.channels.get(match.group(1))
             rel = match.group(2)
@@ -291,7 +322,9 @@ class RelayHandler(BaseHTTPRequestHandler):
         match = ALIAS_PATH_RE.match(path_only)
         if match:
             channel = relay.channels.get(match.group(1))
-            target = relay.lookup_alias(match.group(1), match.group(2)) if channel else None
+            target = (
+                relay.lookup_alias(match.group(1), match.group(2)) if channel else None
+            )
             current = channel.resolve() if channel and target else None
             if not channel or not target or not current:
                 self._text(404, "expired\n", head)
@@ -302,9 +335,14 @@ class RelayHandler(BaseHTTPRequestHandler):
         self._text(404, "not found\n", head)
 
     def _proxy(
-        self, channel: Channel, base: str, rel: str | None, target: str | None, head: bool
+        self,
+        channel: Channel,
+        base: str,
+        rel: str | None,
+        target: str | None,
+        head: bool,
     ) -> None:
-        """Fetch `base + rel` (re-resolving the token once on 403/410) or a fixed alias target."""
+        """Fetch `base + rel` (one token refresh on 403/410) or an alias target."""
         relay = self.relay
         if not relay.slots.acquire(timeout=SLOT_WAIT_SECONDS):
             self._text(503, "relay busy\n", head)
@@ -325,14 +363,18 @@ class RelayHandler(BaseHTTPRequestHandler):
                     return
                 except urllib.error.HTTPError as exc:
                     if exc.code in (403, 410) and rel is not None and attempt == 0:
-                        refreshed = channel.resolve(force=True)
+                        refreshed = channel.resolve(stale_base=base)
                         if refreshed:
                             base = refreshed[0]
                             continue
                     status = exc.code if 400 <= exc.code < 500 else 502
                     self._text(status, f"upstream {exc.code}\n", head)
                     return
-                except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
+                except (
+                    urllib.error.URLError,
+                    TimeoutError,
+                    http.client.HTTPException,
+                ) as exc:
                     print(f"[{channel.slug}] upstream failed: {exc}", file=sys.stderr)
                     self._text(502, "upstream failed\n", head)
                     return
@@ -341,7 +383,9 @@ class RelayHandler(BaseHTTPRequestHandler):
         finally:
             relay.slots.release()
 
-    def _relay_response(self, slug: str, base: str, upstream: str, res, head: bool) -> None:
+    def _relay_response(
+        self, slug: str, base: str, upstream: str, res, head: bool
+    ) -> None:
         content_type = res.headers.get("Content-Type", "application/octet-stream")
         path = urllib.parse.urlsplit(upstream).path.lower()
         if path.endswith(".m3u8") or "mpegurl" in content_type.lower():
@@ -355,23 +399,29 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._text(200, text, head, PLAYLIST_TYPE)
             return
 
+        length_header = res.headers.get("Content-Length")
         self.send_response(res.status)
         self._cors()
         self.send_header("Content-Type", content_type)
         for name in ("Content-Length", "Content-Range", "Accept-Ranges"):
             if res.headers.get(name):
                 self.send_header(name, res.headers[name])
-        if not res.headers.get("Content-Length"):
+        if not length_header:
             self.send_header("Connection", "close")
             self.close_connection = True
         self.end_headers()
         if head:
             return
+        copied = 0
         try:
             while chunk := res.read(CHUNK_BYTES):
                 self.wfile.write(chunk)
+                copied += len(chunk)
         except (OSError, http.client.HTTPException):
-            # Headers are already sent; drop the connection instead of writing an error body.
+            self.close_connection = True  # headers already sent; just drop it
+            return
+        if length_header and length_header.isdigit() and copied != int(length_header):
+            # Short upstream body: closing tells the client the response is truncated.
             self.close_connection = True
 
 
@@ -384,7 +434,10 @@ def main() -> int:
     RelayHandler.relay = Relay(origin, max_streams)
     server = ThreadingHTTPServer((host, port), RelayHandler)
     server.daemon_threads = True
-    print(f"relay on {host}:{port}, public {origin}, max {max_streams} streams", file=sys.stderr)
+    print(
+        f"relay on {host}:{port}, public {origin}, max {max_streams} streams",
+        file=sys.stderr,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

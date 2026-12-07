@@ -81,7 +81,7 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 
 ### Relay
 
-`scripts/residential_relay.py` 在运行推送器的家庭设备上运行，让每个播放列表和分片都经过这条网络连接，因此观众不会直接访问 tvp.pl，也无法烧掉其 token。relay 的公共地址不包含 token（`/<slug>.m3u8`、`/<slug>/p/<路径>`）；只会请求 `https://*.tvp.pl`，且不跟随上游重定向。通过隧道对外暴露（维护者使用 Cloudflare Tunnel），并把其公共地址存入 Worker secret `RELAY_ORIGIN`。只要 `<RELAY_ORIGIN>/healthz` 有响应（最多每 30 秒检查一次），Worker 就把 `/<slug>.m3u8` 重定向到 relay；否则照旧返回推送的 manifest。并发上游传输数有上限（`TVPI_RELAY_MAX_STREAMS`，默认 12 ≈ 4–6 名观众）；每名观众约占 2.5–5.5 Mb/s 上行带宽。
+`scripts/residential_relay.py` 在运行推送器的家庭设备上运行，让每个播放列表和分片都经过这条网络连接，因此观众不会直接访问 tvp.pl，也无法烧掉其 token。relay 的公共地址不包含 token（`/<slug>.m3u8`、`/<slug>/p/<路径>`、`/<slug>/x/<id>`）；只会请求 `https://*.tvp.pl`，且不跟随上游重定向。通过隧道对外暴露（维护者使用 Cloudflare Tunnel），并把其公共地址存入 Worker secret `RELAY_ORIGIN`。只要 relay 能提供该频道（`HEAD <RELAY_ORIGIN>/<slug>.m3u8`，最多每 30 秒检查一次），Worker 就把 `/<slug>.m3u8`（GET 和 HEAD）重定向到 relay；否则照旧返回推送的 manifest。并发上游传输数有上限（`TVPI_RELAY_MAX_STREAMS`，默认 12 ≈ 4–6 名观众）；每名观众约占 2.5–5.5 Mb/s 上行带宽。
 
 ## 设置
 
@@ -102,7 +102,7 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 3. 让推送器指向你的 Worker：修改 `scripts/residential_push.py` 中的 `WORKER_BASE`。
 4. 在家里的设备上，把你的 `PUSH_TOKEN` 写入运行推送器的账号的 `TVPI_PUSH_TOKEN` 环境变量（Windows 用户环境变量；systemd 下使用仅自己可读的 `EnvironmentFile=`），不要写在命令行里，以免被 shell 历史记录保存。然后按计划运行 `python3 scripts/residential_push.py`（需要 Python 3.10+，Windows 上通常用 `py -3` 代替 `python3`；任务计划程序、cron 或 systemd timer），约每 12 分钟一次，同一时间只运行一个。`scripts/` 中的安装脚本用于为维护者的 Worker 配置志愿者 runner（预构建推送器、需维护者批准的凭据），不适用于自托管副本。
 5. 在同一网络上的原生播放器中添加 `https://<你的-worker>/playlist.m3u`。
-6. 可选，用于从其他网络观看：在推送器旁运行 `scripts/residential_relay.py`，把 `TVPI_RELAY_PUBLIC_ORIGIN` 设为隧道的公共地址，让隧道指向 `127.0.0.1:8787`，并用同一地址执行 `npx wrangler secret put RELAY_ORIGIN`。见 [Relay](#relay)。
+6. 可选，用于从其他网络观看：在推送器旁运行 `scripts/residential_relay.py`，把 `TVPI_RELAY_PUBLIC_ORIGIN` 设为隧道的公共地址，让隧道指向 `127.0.0.1:8787`，并在 `worker/` 目录中用同一地址执行 `npx wrangler secret put RELAY_ORIGIN`。见 [Relay](#relay)。
 
 ## 备注
 

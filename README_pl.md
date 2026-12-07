@@ -127,12 +127,14 @@ TVP blokuje runnery GitHuba.
 `scripts/residential_relay.py` działa na domowym komputerze z pusherem i
 przepuszcza przez to łącze każdą playlistę i segment, więc widzowie nie łączą
 się z tvp.pl i nie mogą spalić tokenów. Publiczne adresy relaya nie zawierają
-tokenów (`/<slug>.m3u8`, `/<slug>/p/<ścieżka>`); pobierane jest tylko
+tokenów (`/<slug>.m3u8`, `/<slug>/p/<ścieżka>`, `/<slug>/x/<id>`); pobierane
+jest tylko
 `https://*.tvp.pl`, a przekierowania z upstreamu nie są wykonywane. Relay
 wystawia się tunelem (opiekun używa Cloudflare Tunnel), a jego publiczny
 adres trafia do sekretu Workera `RELAY_ORIGIN`. Dopóki
-`<RELAY_ORIGIN>/healthz` odpowiada (sprawdzane najwyżej co 30 s), Worker
-przekierowuje `/<slug>.m3u8` do relaya; w przeciwnym razie podaje wysłany
+relay obsługuje dany kanał (`HEAD <RELAY_ORIGIN>/<slug>.m3u8`, sprawdzane
+najwyżej co 30 s), Worker przekierowuje `/<slug>.m3u8` (GET i HEAD) do
+relaya; w przeciwnym razie podaje wysłany
 manifest jak dotąd. Liczba równoległych pobrań jest ograniczona
 (`TVPI_RELAY_MAX_STREAMS`, domyślnie 12 ≈ 4–6 widzów); każdy widz to około
 2,5–5,5 Mb/s uploadu.
@@ -176,8 +178,9 @@ zawsze wtedy, gdy chcesz oglądać.
    samym łączu.
 6. Opcjonalnie, żeby oglądać z innych sieci: uruchom obok pushera
    `scripts/residential_relay.py` z `TVPI_RELAY_PUBLIC_ORIGIN` ustawionym na
-   publiczny adres tunelu, skieruj tunel na `127.0.0.1:8787` i wykonaj
-   `npx wrangler secret put RELAY_ORIGIN` z tym samym adresem. Zobacz
+   publiczny adres tunelu, skieruj tunel na `127.0.0.1:8787` i w katalogu
+   `worker/` wykonaj `npx wrangler secret put RELAY_ORIGIN` z tym samym
+   adresem. Zobacz
    [Relay](#relay).
 
 ## Uwagi

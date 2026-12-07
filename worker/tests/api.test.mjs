@@ -105,12 +105,19 @@ test("healthy relay: .m3u8 redirects there, .m3u points at the stable .m3u8", as
     assert.equal(hls.status, 302);
     assert.equal(hls.headers.get("location"), relay + "/tvp1.m3u8");
     assert.equal(hls.headers.get("x-source"), "relay");
+    const again = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8", { method: "HEAD" }), env, ctx);
+    assert.equal(again.status, 302, "HEAD follows the relay too");
+    assert.equal(again.headers.get("location"), relay + "/tvp1.m3u8");
     const nested = await tvpi.fetch(new Request(ORIGIN + "/tvpinfo.m3u"), env, ctx);
     assert.equal(nested.status, 200);
     const body = await nested.text();
     assert.ok(body.includes(ORIGIN + "/tvpinfo.m3u8"));
     assert.ok(!body.includes("tvp.pl/token"));
-    assert.deepEqual(fetches, [relay + "/healthz"], "health is cached between requests");
+    assert.deepEqual(
+      fetches,
+      [relay + "/tvp1.m3u8", relay + "/tvpinfo.m3u8"],
+      "one channel probe each, cached between requests",
+    );
   });
   assert.equal(calls.get, 0, "relay path does not read R2");
 });
@@ -119,7 +126,8 @@ test("unknown slug never consults the relay", async () => {
   const { env } = environment();
   env.RELAY_ORIGIN = "https://relay-unknown.example";
   await withFetch(async () => new Response("nope", { status: 404 }), async (fetches) => {
-    await tvpi.fetch(new Request(ORIGIN + "/robots.m3u8"), env, ctx).catch(() => null);
+    const res = await tvpi.fetch(new Request(ORIGIN + "/robots.m3u8"), env, ctx);
+    assert.notEqual(res.headers.get("x-source"), "relay");
     assert.ok(!fetches.some((u) => new URL(u).hostname === "relay-unknown.example"));
   });
 });
@@ -137,7 +145,7 @@ test("relay down, timing out or unset: existing pushed-manifest path", async () 
       const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
       assert.equal(hls.status, 200, relay || "unset");
       assert.equal(hls.headers.get("x-source"), "push-manifest");
-      if (!relay) assert.deepEqual(fetches, []);
+      assert.deepEqual(fetches, relay ? [relay + "/tvp1.m3u8"] : [], "relay probed iff set");
     });
   }
 });
