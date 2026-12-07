@@ -32,11 +32,38 @@
 > - Blokowane kanały opiekuna działają tylko wtedy, gdy jego laptop uruchamia
 >   pusher albo relay.
 >
-> Własną, zawsze dostępną kopię daje własny Worker i własny pusher (opcjonalnie
-> relay) na własnym polskim łączu domowym. Zobacz
-> [Konfiguracja](#konfiguracja). Wspólny runner 24/7
-> ([issue #15](https://github.com/trvny/tvpi/issues/15)) musiałby, tak jak
-> relay, przekazywać też samo wideo.
+> Własną kopię daje [paczka do samodzielnego uruchomienia](#oglądanie-z-własnego-łącza-domowego)
+> na własnym polskim łączu domowym (bez konta i bez Workera) albo pełna
+> konfiguracja z Workerem (zobacz [Konfiguracja](#konfiguracja)). Wspólny
+> runner 24/7 ([issue #15](https://github.com/trvny/tvpi/issues/15)) musiałby,
+> tak jak relay, przekazywać też samo wideo.
+
+---
+
+## Oglądanie z własnego łącza domowego
+
+Pobierz paczkę dla swojego systemu z
+[najnowszego wydania](https://github.com/trvny/tvpi/releases/tag/tvpi-latest)
+i uruchom ją na komputerze podłączonym do **polskiego łącza domowego**:
+
+1. **Windows x64:** rozpakuj `tvpi-windows-x64.zip` i kliknij dwa razy
+   `tvpi.exe` (za pierwszym razem SmartScreen: „Więcej informacji” ->
+   „Uruchom mimo to”, potem zgoda na dostęp do sieci). **Linux x64/arm64**
+   (glibc 2.35+, np. Ubuntu 22.04+): rozpakuj archiwum i uruchom `./tvpi`.
+2. Otworzy się strona z linkami (sama się odświeża; link publiczny pojawia
+   się po kilku sekundach); otwórz z niej `playlist.m3u` w VLC, Kodi albo
+   innej aplikacji IPTV, która przyjmuje adres playlisty.
+
+Dostajesz trzy adresy z tymi samymi kanałami: `http://127.0.0.1:8787` (ten
+komputer), `http://<jego IP w sieci lokalnej>:8787` (urządzenia w domu) i
+publiczny link `https://<losowy>.trycloudflare.com` z
+[quick tunnelu Cloudflare](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+(dołączony `cloudflared`, bez konta; Cloudflare przeznacza quick tunnele do
+testów i developmentu). Link publiczny zmienia się przy każdym starcie i
+ogląda każdy, kto go ma; widzowie przez niego dzielą limit 10 Mb/s uploadu
+(`--max-mbps`), widzowie w domu nie mają limitu. `--no-public` zostawia tylko
+sieć domową. Zamknięcie okna wyłącza wszystko. Paczka to [relay](#relay)
+(`scripts/tvpi_selfhost.py`) zbudowany PyInstallerem.
 
 ---
 
@@ -140,8 +167,15 @@ do relaya. W przeciwnym razie idzie zwykłą ścieżką: świeży wysłany manif
 adresy TVP bezpośrednio. Każdy widz to
 1,5–8,4 Mb/s uploadu, zależnie od wariantu wybranego przez odtwarzacz (TVP
 Info: 1080p to 8,4 Mb/s). `TVPI_RELAY_MAX_MBPS` ogranicza łączny strumień do
-wszystkich widzów (domyślnie bez limitu); odtwarzacze schodzą wtedy na niższą
-jakość, zamiast zapychać domowe łącze. `TVPI_RELAY_MAX_VARIANT_KBPS` ukrywa
+wszystkich zdalnych widzów (domyślnie bez limitu; widzowie z loopbacka lub
+sieci lokalnej bez nagłówka `Cf-Connecting-Ip` nie zużywają uploadu i nie mają
+limitu); odtwarzacze schodzą wtedy na niższą jakość, zamiast zapychać domowe
+łącze. Bez `TVPI_RELAY_PUBLIC_ORIGIN` adresy wewnątrz playlist HLS są
+względne wobec katalogu głównego, więc jeden relay obsługuje każdą nazwę hosta,
+której używają widzowie; `/playlist.m3u` zawiera wszystkie kanały jako
+bezwzględne adresy zbudowane z hosta, którego użył widz, a `/` to prosta
+strona stanu. W spakowanym launcherze połączenia spoza sieci prywatnych są
+odrzucane (przychodzą przez tunel). `TVPI_RELAY_MAX_VARIANT_KBPS` ukrywa
 warianty powyżej danego bitrate (domyślnie wszystkie; najniższy wariant
 zostaje zawsze, nawet ponad limitem), a `TVPI_RELAY_MAX_STREAMS` ogranicza
 równoległe przesyłanie segmentów (domyślnie 24; playlisty mają osobną pulę 8). Pełne
@@ -182,9 +216,6 @@ zawsze wtedy, gdy chcesz oglądać.
    zadań, cron albo timer systemd), mniej więcej co 12 minut, jeden przebieg
    naraz. Wymaga Pythona 3.10 lub nowszego (w Windows polecenie to zwykle
    `py -3` zamiast `python3`).
-   Instalatory w `scripts/` konfigurują runnery wolontariuszy dla Workera
-   opiekuna (gotowy pusher, poświadczenie zatwierdzane przez opiekuna); nie
-   służą do własnej kopii.
 5. Dodaj `https://<twój-worker>/playlist.m3u` do natywnego odtwarzacza na tym
    samym łączu.
 6. Opcjonalnie, żeby oglądać z innych sieci: ustaw zmienną środowiskową
