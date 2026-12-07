@@ -18,17 +18,21 @@ the TVP API exactly like the pusher does.)
 Expose it with a tunnel (for example cloudflared) pointing at the bound port.
 Media segments are sent with a public Cache-Control so a CDN in front (a
 Cloudflare Cache Rule on the tunnel hostname) can serve repeats; playlists and
-errors are never cacheable.
+errors are never cacheable. `/playlist.m3u` lists every channel and `/` is a
+small status page. `tvpi_selfhost.py` is the double-click launcher around it.
 
 Env:
-  TVPI_RELAY_PUBLIC_ORIGIN public origin written into playlists
-                           (default http://127.0.0.1:<port>)
+  TVPI_RELAY_PUBLIC_ORIGIN absolute origin written into HLS playlists, for
+                           players sent here by a redirect (default: none, so
+                           URIs are root-relative and work on any host name)
   TVPI_RELAY_HOST          bind address (default 127.0.0.1)
   TVPI_RELAY_PORT          bind port (default 8787)
   TVPI_RELAY_MAX_STREAMS   concurrent upstream transfers (default 24)
-  TVPI_RELAY_MAX_MBPS      cap on media sent to viewers, shared by all of them
-                           (default 0 = no cap); players drop to a lower
-                           quality instead of saturating the home upload
+  TVPI_RELAY_MAX_MBPS      cap on media sent to remote viewers (tunnel or
+                           non-private peers), shared by all of them (default
+                           0 = no cap); players drop to a lower quality instead
+                           of saturating the home upload. LAN viewers use no
+                           upload and are never capped
   TVPI_RELAY_MAX_VARIANT_KBPS  hide variants above this BANDWIDTH from the
                            master (default 0 = keep all)
 
@@ -412,6 +416,8 @@ class Relay:
         self.public_origin = (public_origin or "").rstrip("/")
         # Shown on the status page to local viewers; filled in by the launcher.
         self.links: dict[str, str] = {}
+        # False: only loopback/private peers (the tunnel arrives via loopback).
+        self.allow_public_peers = True
         self.channels = channels or {
             slug: Channel(slug, channel_id) for slug, channel_id in CHANNELS.items()
         }
@@ -544,7 +550,12 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
 
     def _text(
-        self, status: int, text: str, head: bool, content_type: str = "text/plain"
+        self,
+        status: int,
+        text: str,
+        head: bool,
+        content_type: str = "text/plain",
+        cors: bool = True,
     ) -> None:
         data = text.encode("utf-8")
         # The list may be split across several header lines.
@@ -553,7 +564,8 @@ class RelayHandler(BaseHTTPRequestHandler):
         if gzipped:
             data = gzip.compress(data, compresslevel=6)
         self.send_response(status)
-        self._cors()
+        if cors:
+            self._cors()
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         if gzipped:
@@ -569,10 +581,15 @@ class RelayHandler(BaseHTTPRequestHandler):
         """Viewer on this machine or its LAN (no upload used, so never capped).
 
         A tunnel (Cloudflare adds `Cf-Connecting-Ip`) or any other address counts
-        as remote, so a port-forward or public IP can't bypass the cap.
+        as remote, so a port-forward or public IP can't bypass the cap. (A VPN
+        that hands out private addresses counts as home: the owner's choice.)
         """
         if self.headers.get("Cf-Connecting-Ip"):
             return False
+        return self._private_peer()
+
+    def _private_peer(self) -> bool:
+        """The TCP peer is this machine or a private/link-local network."""
         try:
             peer = ipaddress.ip_address(self.client_address[0])
         except ValueError:
@@ -601,10 +618,10 @@ class RelayHandler(BaseHTTPRequestHandler):
     def _playlist_m3u(self, head: bool) -> None:
         origin = self._request_origin()
         lines = ["#EXTM3U"]
-        for slug, channel_id in CHANNELS.items():
+        for slug, channel in self.relay.channels.items():
             name = CHANNEL_NAMES.get(slug, slug)
             lines.append(
-                f'#EXTINF:-1 tvg-id="{channel_id}" tvg-name="{name}" '
+                f'#EXTINF:-1 tvg-id="{channel.channel_id}" tvg-name="{name}" '
                 f'tvg-logo="{TVP_LOGO}" group-title="Polska",{name}'
             )
             lines.append(f"{origin}/{slug}.m3u8")
@@ -614,21 +631,25 @@ class RelayHandler(BaseHTTPRequestHandler):
         origin = self._request_origin()
         esc = html.escape
         rows = "".join(
-            f'<li><a href="{esc(origin)}/{slug}.m3u8">{esc(name)}</a></li>'
-            for slug, name in CHANNEL_NAMES.items()
-            if slug in CHANNELS
+            f'<li><a href="{esc(origin)}/{slug}.m3u8">'
+            f"{esc(CHANNEL_NAMES.get(slug, slug))}</a></li>"
+            for slug in self.relay.channels
         )
-        links = ""
-        if self._local_peer():
-            # LAN address and public link stay hidden from tunnel visitors.
+        links = refresh = ""
+        # LAN address and public link: only for this machine's/LAN's own browser,
+        # never for tunnel visitors or cross-site scripts (no CORS on this page,
+        # and none when the browser marks the request as cross-origin).
+        if self._local_peer() and not self.headers.get("Origin"):
             links = "".join(
                 f"<p>{esc(label)}: <code>{esc(url)}/playlist.m3u</code></p>"
-                for label, url in sorted(self.relay.links.items())
+                for label, url in sorted(list(self.relay.links.items()))
             )
+            # The tunnel link appears (or changes) after the page first loads.
+            refresh = '<meta http-equiv="refresh" content="15">\n'
         page = f"""<!doctype html>
 <html lang="pl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>TVPI</title>
+{refresh}<title>TVPI</title>
 <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;
 padding:0 1rem}}code{{background:#8882;padding:.1rem .3rem;border-radius:.2rem;
 word-break:break-all}}</style></head><body>
@@ -640,11 +661,16 @@ word-break:break-all}}</style></head><body>
 <ul>{rows}</ul>
 </body></html>
 """
-        self._text(200, page, head, "text/html")
+        self._text(200, page, head, "text/html", cors=False)
 
     def _serve(self, head: bool) -> None:
         self._drop_request_body()
         relay = self.relay
+        if not relay.allow_public_peers and not self._private_peer():
+            # Self-hosted mode binds every interface: outsiders come through
+            # the tunnel (a loopback peer), never straight in.
+            self._text(403, "use the public link\n", head)
+            return
         raw = self.path
         path_only = raw.split("?", 1)[0]
         if path_only == "/healthz":
@@ -896,6 +922,7 @@ def start_relay(
     max_streams: int = 24,
     max_mbps: float = 0,
     max_variant_kbps: int = 0,
+    allow_public_peers: bool = True,
 ) -> tuple[Relay, RelayServer]:
     """Bind the server and start warm-up + stats threads; caller serves it.
 
@@ -907,6 +934,7 @@ def start_relay(
         max_mbps=max_mbps,
         max_variant_kbps=max_variant_kbps,
     )
+    relay.allow_public_peers = allow_public_peers
     handler = type("BoundRelayHandler", (RelayHandler,), {"relay": relay})
     server = RelayServer((host, port), handler)
 

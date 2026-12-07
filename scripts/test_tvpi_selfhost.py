@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import unittest
+from contextlib import redirect_stderr
 
 import tvpi_selfhost as sh
 
@@ -38,6 +40,14 @@ class Arguments(unittest.TestCase):
         self.assertFalse(args.no_public)
         self.assertFalse(args.no_browser)
         self.assertIsNone(args.cloudflared)
+
+    def test_bad_values_are_rejected(self) -> None:
+        parser = sh.build_parser()
+        for bad in (["--port", "0"], ["--port", "70000"], ["--max-mbps", "-1"],
+                    ["--max-mbps", "nan"], ["--max-mbps", "inf"]):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                parser.parse_args(bad)
+        self.assertEqual(parser.parse_args(["--max-mbps", "0"]).max_mbps, 0)
 
     def test_explicit_cloudflared_wins(self) -> None:
         self.assertEqual(sh.find_cloudflared("/opt/cf"), "/opt/cf")

@@ -57,7 +57,7 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          python -m pip install --disable-pip-version-check pyinstaller
+          python -m pip install --disable-pip-version-check "pyinstaller==6.22.3"
           pyinstaller --clean --onefile --name tvpi --paths scripts scripts/tvpi_selfhost.py
 
       - name: Fetch cloudflared
@@ -68,6 +68,10 @@ jobs:
           $hash = (Get-FileHash cloudflared.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($hash -ne $env:CLOUDFLARED_SHA256_WINDOWS_X64) { throw "cloudflared sha256 mismatch: $hash" }
           Invoke-WebRequest "https://raw.githubusercontent.com/cloudflare/cloudflared/$env:CLOUDFLARED_VERSION/LICENSE" -OutFile LICENSE-cloudflared.txt
+          # The bundled binary runs (the tunnel itself is checked by hand: it
+          # depends on trycloudflare.com being reachable from the runner).
+          $version = & ./cloudflared.exe --version
+          if ($version -notmatch [regex]::Escape($env:CLOUDFLARED_VERSION)) { throw "cloudflared: $version" }
 
       - name: Smoke test
         shell: pwsh
@@ -94,6 +98,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path package | Out-Null
           Copy-Item dist/tvpi.exe, cloudflared.exe, LICENSE-cloudflared.txt package/
+          Copy-Item LICENSE package/LICENSE.txt
           Copy-Item scripts/tvpi_selfhost_readme.txt package/README.txt
           Compress-Archive -Path package/* -DestinationPath tvpi-windows-x64.zip
 
@@ -108,7 +113,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-slim
+          - runner: ubuntu-22.04  # glibc 2.35 baseline (the release notes promise it)
             arch: x64
             cloudflared: cloudflared-linux-amd64
             sha_var: CLOUDFLARED_SHA256_LINUX_X64
@@ -136,7 +141,7 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          python -m pip install --disable-pip-version-check pyinstaller
+          python -m pip install --disable-pip-version-check "pyinstaller==6.22.3"
           pyinstaller --clean --onefile --name tvpi --paths scripts scripts/tvpi_selfhost.py
 
       - name: Fetch cloudflared
@@ -148,6 +153,7 @@ jobs:
           curl -fsSL "$base/${{ matrix.cloudflared }}" -o cloudflared
           echo "$EXPECTED_SHA256  cloudflared" | sha256sum -c -
           chmod 0755 cloudflared
+          ./cloudflared --version | grep -F "$CLOUDFLARED_VERSION"
           curl -fsSL "https://raw.githubusercontent.com/cloudflare/cloudflared/$CLOUDFLARED_VERSION/LICENSE" -o LICENSE-cloudflared.txt
 
       - name: Smoke test
@@ -171,6 +177,7 @@ jobs:
           install -m 0755 dist/tvpi package/tvpi
           install -m 0755 cloudflared package/cloudflared
           install -m 0644 LICENSE-cloudflared.txt package/LICENSE-cloudflared.txt
+          install -m 0644 LICENSE package/LICENSE.txt
           install -m 0644 scripts/tvpi_selfhost_readme.txt package/README.txt
           tar -C package -czf "tvpi-linux-${{ matrix.arch }}.tar.gz" .
 

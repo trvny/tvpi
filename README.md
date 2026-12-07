@@ -49,9 +49,11 @@ start it on a computer on a **Polish home connection**:
 
 1. **Windows x64:** extract `tvpi-windows-x64.zip`, double-click `tvpi.exe`
    (first start: SmartScreen "More info" -> "Run anyway", then allow network
-   access). **Linux x64/arm64:** extract the tarball, run `./tvpi`.
-2. A page opens with the links; open `playlist.m3u` from it in VLC, Kodi,
-   Kanarek or any IPTV app.
+   access). **Linux x64/arm64** (glibc 2.35+, e.g. Ubuntu 22.04+): extract
+   the tarball, run `./tvpi`.
+2. A page opens with the links (it refreshes itself; the public link appears
+   within a few seconds); open `playlist.m3u` from it in VLC, Kodi or another
+   IPTV app that takes a playlist URL.
 
 You get three addresses, all serving the same channels:
 `http://127.0.0.1:8787` (this computer), `http://<its LAN IP>:8787` (devices at
@@ -167,9 +169,11 @@ their player picks (TVP Info: 1080p is 8.4 Mb/s).
 (default: no cap; viewers on loopback or the LAN without a
 `Cf-Connecting-Ip` header use no upload and are never capped); players then
 drop to a lower quality instead of saturating the home line. Without
-`TVPI_RELAY_PUBLIC_ORIGIN` playlist URIs are root-relative, so one relay
-serves every host name viewers use; `/playlist.m3u` lists all channels and
-`/` is a small status page. `TVPI_RELAY_MAX_VARIANT_KBPS` hides variants above a bitrate (default:
+`TVPI_RELAY_PUBLIC_ORIGIN` the URIs inside the HLS playlists are
+root-relative, so one relay serves every host name viewers use;
+`/playlist.m3u` lists all channels as absolute URLs built from the host the
+viewer used, and `/` is a small status page. Peers outside private networks
+are refused in the packaged launcher (they come in through the tunnel). `TVPI_RELAY_MAX_VARIANT_KBPS` hides variants above a bitrate (default:
 all; the lowest variant always stays, even above the ceiling), and
 `TVPI_RELAY_MAX_STREAMS` caps concurrent proxied segment transfers
 (default 24; playlists use a separate pool of 8). Complete `/p/` segments (200 with a

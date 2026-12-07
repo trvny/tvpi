@@ -48,10 +48,11 @@ i uruchom ją na komputerze podłączonym do **polskiego łącza domowego**:
 
 1. **Windows x64:** rozpakuj `tvpi-windows-x64.zip` i kliknij dwa razy
    `tvpi.exe` (za pierwszym razem SmartScreen: „Więcej informacji” ->
-   „Uruchom mimo to”, potem zgoda na dostęp do sieci). **Linux x64/arm64:**
-   rozpakuj archiwum i uruchom `./tvpi`.
-2. Otworzy się strona z linkami; otwórz z niej `playlist.m3u` w VLC, Kodi,
-   Kanarku albo dowolnej aplikacji IPTV.
+   „Uruchom mimo to”, potem zgoda na dostęp do sieci). **Linux x64/arm64**
+   (glibc 2.35+, np. Ubuntu 22.04+): rozpakuj archiwum i uruchom `./tvpi`.
+2. Otworzy się strona z linkami (sama się odświeża; link publiczny pojawia
+   się po kilku sekundach); otwórz z niej `playlist.m3u` w VLC, Kodi albo
+   innej aplikacji IPTV, która przyjmuje adres playlisty.
 
 Dostajesz trzy adresy z tymi samymi kanałami: `http://127.0.0.1:8787` (ten
 komputer), `http://<jego IP w sieci lokalnej>:8787` (urządzenia w domu) i
@@ -169,10 +170,12 @@ Info: 1080p to 8,4 Mb/s). `TVPI_RELAY_MAX_MBPS` ogranicza łączny strumień do
 wszystkich zdalnych widzów (domyślnie bez limitu; widzowie z loopbacka lub
 sieci lokalnej bez nagłówka `Cf-Connecting-Ip` nie zużywają uploadu i nie mają
 limitu); odtwarzacze schodzą wtedy na niższą jakość, zamiast zapychać domowe
-łącze. Bez `TVPI_RELAY_PUBLIC_ORIGIN` adresy w playlistach są względne wobec
-katalogu głównego, więc jeden relay obsługuje każdą nazwę hosta, której używają
-widzowie; `/playlist.m3u` zawiera wszystkie kanały, a `/` to prosta strona
-stanu. `TVPI_RELAY_MAX_VARIANT_KBPS` ukrywa
+łącze. Bez `TVPI_RELAY_PUBLIC_ORIGIN` adresy wewnątrz playlist HLS są
+względne wobec katalogu głównego, więc jeden relay obsługuje każdą nazwę hosta,
+której używają widzowie; `/playlist.m3u` zawiera wszystkie kanały jako
+bezwzględne adresy zbudowane z hosta, którego użył widz, a `/` to prosta
+strona stanu. W spakowanym launcherze połączenia spoza sieci prywatnych są
+odrzucane (przychodzą przez tunel). `TVPI_RELAY_MAX_VARIANT_KBPS` ukrywa
 warianty powyżej danego bitrate (domyślnie wszystkie; najniższy wariant
 zostaje zawsze, nawet ponad limitem), a `TVPI_RELAY_MAX_STREAMS` ogranicza
 równoległe przesyłanie segmentów (domyślnie 24; playlisty mają osobną pulę 8). Pełne

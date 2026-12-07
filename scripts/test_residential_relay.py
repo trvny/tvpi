@@ -561,18 +561,30 @@ class SelfHosted(RelayServerCase):
         _, headers, body = self.get("/playlist.m3u", {"Host": "10.0.0.5:8787"})
         text = body.decode()
         self.assertIn("mpegurl", headers["Content-Type"])
-        self.assertEqual(text.count(".m3u8"), len(rr.CHANNELS))
+        # Only the relay's own channels (this fixture serves just one).
+        self.assertEqual(text.count(".m3u8"), len(self.relay.channels))
         self.assertIn("http://10.0.0.5:8787/tvpinfo.m3u8", text)
         self.assertIn('tvg-name="TVP Info"', text)
 
     def test_https_only_when_a_local_proxy_says_so(self) -> None:
         tunnel = {"Host": "a-b.trycloudflare.com", "X-Forwarded-Proto": "https"}
         _, _, body = self.get("/playlist.m3u", tunnel)
-        self.assertIn(b"https://a-b.trycloudflare.com/tvp1.m3u8", body)
+        self.assertIn(b"https://a-b.trycloudflare.com/tvpinfo.m3u8", body)
+        _, _, plain = self.get("/playlist.m3u", {"Host": "a-b.trycloudflare.com"})
+        self.assertIn(b"http://a-b.trycloudflare.com/tvpinfo.m3u8", plain)
+
+    def test_https_claim_from_a_lan_peer_is_ignored(self) -> None:
+        handler = cast(Any, rr.RelayHandler).__new__(rr.RelayHandler)
+        handler.relay = self.relay
+        handler.headers = Message()
+        handler.headers["Host"] = "10.0.0.5:8787"
+        handler.headers["X-Forwarded-Proto"] = "https"
+        handler.client_address = ("10.0.0.7", 1)
+        self.assertEqual(handler._request_origin(), "http://10.0.0.5:8787")
 
     def test_bad_host_falls_back_to_the_socket_address(self) -> None:
         _, _, body = self.get("/playlist.m3u", {"Host": "evil.com/<x>"})
-        self.assertIn(f"http://127.0.0.1:{self.port}/tvp1.m3u8".encode(), body)
+        self.assertIn(f"http://127.0.0.1:{self.port}/tvpinfo.m3u8".encode(), body)
         self.assertNotIn(b"evil", body)
 
     def test_status_page_hides_links_from_tunnel_visitors(self) -> None:
@@ -584,13 +596,29 @@ class SelfHosted(RelayServerCase):
         self.assertNotIn(b"10.0.0.5", remote)
         self.assertIn(b"/playlist.m3u", remote)
 
+    def test_status_page_is_not_readable_cross_origin(self) -> None:
+        self.relay.links["public"] = "https://secret-words.trycloudflare.com"
+        _, headers, _ = self.get("/")
+        self.assertNotIn("Access-Control-Allow-Origin", headers)
+        _, _, body = self.get("/", {"Origin": "https://evil.example"})
+        self.assertNotIn(b"secret-words", body)
+
+    def test_public_peers_refused_in_self_hosted_mode(self) -> None:
+        self.relay.allow_public_peers = False
+        handler = cast(Any, rr.RelayHandler).__new__(rr.RelayHandler)
+        handler.headers = Message()
+        handler.client_address = ("91.237.85.229", 1)
+        self.assertFalse(handler._private_peer())
+        # Loopback (the tunnel) and LAN peers still get through.
+        self.assertEqual(self.get("/healthz")[0], 200)
+
     def test_cap_applies_only_to_remote_viewers(self) -> None:
         self.get("/tvpinfo.m3u8")
         rr_channel = self.relay.channels["tvpinfo"]
         resolved(rr_channel, stale_base=BASE_A)  # -> TOKEN_B
         segment = "/tvpinfo/p/segments/1/video-2/seg_1.m4s"
         with mock.patch.object(self.relay.limiter, "take") as take:
-            self.get(segment)  # loopback, no tunnel header
+            self.assertEqual(self.get(segment)[0], 200)  # loopback, no tunnel
             take.assert_not_called()
             self.get(segment, {"Cf-Connecting-Ip": "203.0.113.9"})
             take.assert_called()

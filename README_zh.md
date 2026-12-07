@@ -24,8 +24,8 @@
 
 从[最新发布](https://github.com/trvny/tvpi/releases/tag/tvpi-latest)下载对应系统的软件包，在连接**波兰家庭网络**的电脑上运行：
 
-1. **Windows x64：** 解压 `tvpi-windows-x64.zip`，双击 `tvpi.exe`（首次运行时 SmartScreen 选择“更多信息” -> “仍要运行”，然后允许网络访问）。**Linux x64/arm64：** 解压压缩包，运行 `./tvpi`。
-2. 浏览器会打开一个包含链接的页面；在 VLC、Kodi、Kanarek 或任意 IPTV 应用中打开其中的 `playlist.m3u`。
+1. **Windows x64：** 解压 `tvpi-windows-x64.zip`，双击 `tvpi.exe`（首次运行时 SmartScreen 选择“更多信息” -> “仍要运行”，然后允许网络访问）。**Linux x64/arm64**（需要 glibc 2.35+，例如 Ubuntu 22.04+）：解压压缩包，运行 `./tvpi`。
+2. 浏览器会打开一个包含链接的页面（页面会自动刷新，公共链接几秒后出现）；在 VLC、Kodi 或其他接受播放列表地址的 IPTV 应用中打开其中的 `playlist.m3u`。
 
 你会得到三个提供相同频道的地址：`http://127.0.0.1:8787`（本机）、`http://<本机局域网 IP>:8787`（家中设备），以及来自 [Cloudflare quick tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) 的公共链接 `https://<随机>.trycloudflare.com`（内置 `cloudflared`，无需账号；Cloudflare 将 quick tunnel 定位为测试和开发用途）。公共链接每次启动都会变化，任何拿到链接的人都能观看；通过它观看的观众共享 10 Mb/s 上行上限（`--max-mbps`），家中观众不受限制。`--no-public` 只保留家庭网络。关闭窗口即全部停止。该软件包就是用 PyInstaller 构建的 [relay](#relay)（`scripts/tvpi_selfhost.py`）。
 
@@ -92,7 +92,7 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 
 ### Relay
 
-`scripts/residential_relay.py` 在运行推送器的家庭设备上运行，让每个播放列表和分片都经过这条网络连接，因此被转到 relay 的观众不会直接访问 tvp.pl，也无法烧掉其 token。relay 的公共地址不包含 token（`/<slug>.m3u8`、`/<slug>/p/<路径>`、`/<slug>/x/<id>`）；只会请求 `https://*.tvp.pl`，且不跟随上游重定向。通过隧道对外暴露（维护者使用 Cloudflare Tunnel），并把其公共地址存入 Worker secret `RELAY_ORIGIN`。只要 relay 能提供该频道（`HEAD <RELAY_ORIGIN>/<slug>.m3u8`；每个 isolate 将成功结果缓存 30 秒、失败结果缓存 10 秒），Worker 就把 `/<slug>.m3u8`（GET 和 HEAD）重定向到 relay。否则走常规路径：新鲜的推送 manifest（仅 GET），之后是回退链，此时播放器会重新直接请求 TVP 地址。每名观众占 1.5–8.4 Mb/s 上行带宽，取决于播放器选择的变体（TVP Info 的 1080p 为 8.4 Mb/s）。`TVPI_RELAY_MAX_MBPS` 限制发给所有远程观众的媒体总带宽（默认不限；来自本机或局域网且不带 `Cf-Connecting-Ip` 头的观众不占用上行，不受限制）；播放器会因此降到较低画质，而不是占满家庭上行。未设置 `TVPI_RELAY_PUBLIC_ORIGIN` 时，播放列表中的地址为根相对路径，因此一个 relay 可服务观众使用的任意主机名；`/playlist.m3u` 列出全部频道，`/` 是简单的状态页。`TVPI_RELAY_MAX_VARIANT_KBPS` 隐藏高于某码率的变体（默认全部保留；最低的变体始终保留，即使高于上限），`TVPI_RELAY_MAX_STREAMS` 限制并发代理的分片传输数（默认 24；播放列表使用单独的 8 个名额）。完整的 `/p/` 分片（带 `Content-Length` 的 200 响应）带有 `Cache-Control: public, max-age=600`，其余一律为 `no-store`。在隧道主机名上配置排除 `.m3u8` 并遵循源站缓存头的 CDN 缓存规则后，重复请求就不再占用家庭上行。
+`scripts/residential_relay.py` 在运行推送器的家庭设备上运行，让每个播放列表和分片都经过这条网络连接，因此被转到 relay 的观众不会直接访问 tvp.pl，也无法烧掉其 token。relay 的公共地址不包含 token（`/<slug>.m3u8`、`/<slug>/p/<路径>`、`/<slug>/x/<id>`）；只会请求 `https://*.tvp.pl`，且不跟随上游重定向。通过隧道对外暴露（维护者使用 Cloudflare Tunnel），并把其公共地址存入 Worker secret `RELAY_ORIGIN`。只要 relay 能提供该频道（`HEAD <RELAY_ORIGIN>/<slug>.m3u8`；每个 isolate 将成功结果缓存 30 秒、失败结果缓存 10 秒），Worker 就把 `/<slug>.m3u8`（GET 和 HEAD）重定向到 relay。否则走常规路径：新鲜的推送 manifest（仅 GET），之后是回退链，此时播放器会重新直接请求 TVP 地址。每名观众占 1.5–8.4 Mb/s 上行带宽，取决于播放器选择的变体（TVP Info 的 1080p 为 8.4 Mb/s）。`TVPI_RELAY_MAX_MBPS` 限制发给所有远程观众的媒体总带宽（默认不限；来自本机或局域网且不带 `Cf-Connecting-Ip` 头的观众不占用上行，不受限制）；播放器会因此降到较低画质，而不是占满家庭上行。未设置 `TVPI_RELAY_PUBLIC_ORIGIN` 时，HLS 播放列表内部的地址为根相对路径，因此一个 relay 可服务观众使用的任意主机名；`/playlist.m3u` 以观众所用主机名构建的绝对地址列出全部频道，`/` 是简单的状态页。打包的启动器会拒绝来自私有网络以外的直接连接（外部观众经由隧道访问）。`TVPI_RELAY_MAX_VARIANT_KBPS` 隐藏高于某码率的变体（默认全部保留；最低的变体始终保留，即使高于上限），`TVPI_RELAY_MAX_STREAMS` 限制并发代理的分片传输数（默认 24；播放列表使用单独的 8 个名额）。完整的 `/p/` 分片（带 `Content-Length` 的 200 响应）带有 `Cache-Control: public, max-age=600`，其余一律为 `no-store`。在隧道主机名上配置排除 `.m3u8` 并遵循源站缓存头的 CDN 缓存规则后，重复请求就不再占用家庭上行。
 
 ## 设置
 

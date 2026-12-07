@@ -2,16 +2,19 @@
 """TVPI self-hosted: double-click, watch TVP channels at home and through a link.
 
 Runs the relay (`residential_relay.py`) on every interface, so devices on this
-network play from `http://<this-pc>:<port>/`. When `cloudflared` sits next to
-this program, it also opens a Cloudflare quick tunnel (no account needed) and
-shows the random public `https://*.trycloudflare.com` link; viewers through it
-share an upload cap (`--max-mbps`). Closing the window stops everything.
+network play from `http://<this-pc>:<port>/`; peers outside private networks
+are refused unless they come through the tunnel. When `cloudflared` sits next
+to this program, it also opens a Cloudflare quick tunnel (no account needed)
+and shows the random public `https://*.trycloudflare.com` link; viewers through
+it share an upload cap (`--max-mbps`). Closing the window stops everything.
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import ctypes
+import math
 import os
 import re
 import shutil
@@ -19,11 +22,13 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.request
 import webbrowser
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from residential_relay import Relay, start_relay
 
@@ -32,16 +37,43 @@ TUNNEL_CONNECTED = "Registered tunnel connection"
 PUBLIC_LABEL = "Link publiczny / public link"
 LAN_LABEL = "W sieci domowej / home network"
 RESTART_DELAYS = (5, 10, 30, 60)
+FROZEN = bool(getattr(sys, "frozen", False))
+# Recorded before anything else runs: in a onefile build this is the bootloader.
+ORIGINAL_PARENT = os.getppid()
+if sys.platform.startswith("linux"):
+    # Resolved now, so the post-fork hook below only calls into libc (no imports
+    # or library loading in a forked child of a threaded process).
+    try:
+        _PRCTL: Any = ctypes.CDLL(None, use_errno=True).prctl
+    except (OSError, AttributeError):
+        _PRCTL = None
+else:
+    _PRCTL = None
+PR_SET_PDEATHSIG = 1
+
+
+def port_number(text: str) -> int:
+    value = int(text)
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError("port must be 1-65535")
+    return value
+
+
+def megabits(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError("must be a number >= 0")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="TVPI self-hosted: TVP channels at home and through a link."
     )
-    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--port", type=port_number, default=8787)
     parser.add_argument(
         "--max-mbps",
-        type=float,
+        type=megabits,
         default=10,
         help="upload cap for viewers outside your network, Mb/s (0 = no cap)",
     )
@@ -58,7 +90,7 @@ def parse_tunnel_line(line: str) -> tuple[str | None, bool]:
 
 
 def app_dir() -> Path:
-    if getattr(sys, "frozen", False):
+    if FROZEN:
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent
 
@@ -74,13 +106,33 @@ def find_cloudflared(explicit: str | None) -> str | None:
 
 
 def lan_address() -> str | None:
-    """Primary IPv4 of this machine (no packet is sent)."""
+    """IPv4 of the default route (no packet is sent). Best effort: on a PC
+    with a VPN up this can be the VPN address; any LAN address works too."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         try:
             probe.connect(("192.0.2.1", 9))
             return probe.getsockname()[0]
         except OSError:
             return None
+
+
+def tvpi_listening(port: int) -> bool:
+    """True when the port is held by a TVPI relay (not some other program)."""
+    try:
+        url = f"http://127.0.0.1:{port}/healthz"
+        with urllib.request.urlopen(url, timeout=3) as res:  # noqa: S310 (local)
+            return res.headers.get("Server", "").startswith("tvpi-relay")
+    except OSError:
+        return False
+
+
+def pause_before_closing() -> None:
+    """Double-clicked console windows vanish on exit; keep errors readable."""
+    if FROZEN and sys.stdin is not None and sys.stdin.isatty():
+        try:
+            input("\nPress Enter to close.")
+        except EOFError:
+            pass
 
 
 def lower_priority() -> None:
@@ -132,68 +184,93 @@ class KillOnCloseJob:
 
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+        ]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         job = kernel32.CreateJobObjectW(None, None)
         if not job:
+            print("warning: no job object; cloudflared may outlive a crash")
             return
         limits = ExtendedLimits()
         kill_on_job_close = 0x2000
         limits.BasicLimitInformation.LimitFlags = kill_on_job_close
         extended_limit_information = 9
         if kernel32.SetInformationJobObject(
-            wintypes.HANDLE(job),
-            extended_limit_information,
-            ctypes.byref(limits),
-            ctypes.sizeof(limits),
+            job, extended_limit_information, ctypes.byref(limits), ctypes.sizeof(limits)
         ):
             self.handle = job
             self._kernel32 = kernel32
+        else:
+            print("warning: job object setup failed; cloudflared may outlive a crash")
 
     def adopt(self, process: subprocess.Popen) -> None:
         if sys.platform != "win32" or self.handle is None:
             return
-        from ctypes import wintypes
-
         process_handle = getattr(process, "_handle", None)  # CPython internal
-        if process_handle is None:
-            return
-        process_handle = int(process_handle)
-        self._kernel32.AssignProcessToJobObject(
-            wintypes.HANDLE(self.handle), wintypes.HANDLE(process_handle)
-        )
+        if process_handle is None or not self._kernel32.AssignProcessToJobObject(
+            self.handle, int(process_handle)
+        ):
+            print("warning: cloudflared is outside the job; it may outlive a crash")
 
 
-def exit_with_bootloader(on_exit) -> None:
+def exit_with_bootloader(on_exit: Callable[[], None]) -> None:
     """Frozen onefile builds run as bootloader + child: follow the bootloader.
 
     Killing only the bootloader (Task Manager, `kill`) would otherwise leave
-    this process and its tunnel running with no window.
+    this process and its tunnel running with no window. Call it first thing:
+    a bootloader that is already gone triggers `on_exit` right away.
     """
-    if not getattr(sys, "frozen", False):
+    if not FROZEN:
         return
-    parent = os.getppid()
     if sys.platform == "win32":
-        kernel32 = ctypes.WinDLL("kernel32")
-        synchronize, infinite = 0x00100000, 0xFFFFFFFF
-        handle = kernel32.OpenProcess(synchronize, False, parent)
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        synchronize, infinite, wait_object_0 = 0x00100000, 0xFFFFFFFF, 0
+        handle = kernel32.OpenProcess(synchronize, False, ORIGINAL_PARENT)
         if not handle:
+            on_exit()  # parent already gone (same user, so not a permission issue)
             return
 
         def watch() -> None:
-            kernel32.WaitForSingleObject(handle, infinite)
-            on_exit()
+            if kernel32.WaitForSingleObject(handle, infinite) == wait_object_0:
+                on_exit()
 
         threading.Thread(target=watch, daemon=True).start()
-    elif sys.platform.startswith("linux"):
-        _die_with_parent()  # SIGTERM -> KeyboardInterrupt -> normal cleanup
+    elif _PRCTL is not None:
+        _PRCTL(PR_SET_PDEATHSIG, signal.SIGTERM)  # SIGTERM -> normal cleanup
+        if os.getppid() != ORIGINAL_PARENT:
+            on_exit()  # died before the signal was armed
 
 
 def _die_with_parent() -> None:
-    """Linux: SIGTERM the child when this process dies (prctl PR_SET_PDEATHSIG)."""
+    """Linux post-fork hook for cloudflared: SIGTERM it when we die."""
+    if _PRCTL is not None:
+        _PRCTL(PR_SET_PDEATHSIG, signal.SIGTERM)
+
+
+def empty_cloudflared_config() -> str:
+    """A quick tunnel won't start next to an existing ~/.cloudflared config,
+    so point cloudflared at a minimal one of ours (an empty file logs an ERR)."""
+    path = Path(tempfile.gettempdir()) / "tvpi-cloudflared.yml"
+    content = "no-autoupdate: true\n"
     try:
-        libc = ctypes.CDLL(None)
-        libc.prctl(1, signal.SIGTERM)
-    except (OSError, AttributeError):
+        if not path.is_file() or path.read_text(encoding="utf-8") != content:
+            path.write_text(content, encoding="utf-8")
+    except OSError:
         pass
+    return str(path)
 
 
 class Tunnel:
@@ -203,6 +280,8 @@ class Tunnel:
         self.command = [
             cloudflared,
             "tunnel",
+            "--config",
+            empty_cloudflared_config(),
             "--no-autoupdate",
             "--url",
             f"http://127.0.0.1:{port}",
@@ -221,7 +300,7 @@ class Tunnel:
             if self.stopping:
                 return
             failures = 0 if time.monotonic() - started > 300 else failures + 1
-            delay = RESTART_DELAYS[min(failures, len(RESTART_DELAYS) - 1)]
+            delay = RESTART_DELAYS[min(max(failures - 1, 0), len(RESTART_DELAYS) - 1)]
             print(f"public link down; retrying in {delay} s", flush=True)
             time.sleep(delay)
 
@@ -229,7 +308,7 @@ class Tunnel:
         kwargs: dict = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        elif sys.platform.startswith("linux"):
+        elif _PRCTL is not None:
             kwargs["preexec_fn"] = _die_with_parent
         try:
             process = subprocess.Popen(
@@ -248,8 +327,10 @@ class Tunnel:
         self.process = process
         self.job.adopt(process)
         url = None
+        recent: collections.deque[str] = collections.deque(maxlen=6)
         assert process.stderr is not None
         for line in process.stderr:
+            recent.append(line.rstrip())
             found, connected = parse_tunnel_line(line)
             url = found or url
             if connected and url and self.relay.links.get(PUBLIC_LABEL) != url:
@@ -260,6 +341,10 @@ class Tunnel:
                     flush=True,
                 )
         process.wait()
+        if not url and not self.stopping:
+            print("cloudflared stopped without a link:", flush=True)
+            for line in recent:
+                print(f"  {line}", flush=True)
 
     def stop(self) -> None:
         self.stopping = True
@@ -277,14 +362,35 @@ def main(argv: list[str] | None = None) -> int:
         if reconfigure:
             reconfigure(errors="replace")
     args = build_parser().parse_args(argv)
+
+    tunnel_holder: list[Tunnel] = []
+
+    def bootloader_gone() -> None:
+        for tunnel in tunnel_holder:
+            tunnel.stop()
+        os._exit(0)
+
+    exit_with_bootloader(bootloader_gone)
+
     local = f"http://127.0.0.1:{args.port}"
     try:
-        relay, server = start_relay("0.0.0.0", args.port, None, max_mbps=args.max_mbps)
-    except OSError:
-        print(f"TVPI already runs on port {args.port}: {local}/", flush=True)
-        if not args.no_browser:
-            webbrowser.open(f"{local}/")
-        return 0
+        relay, server = start_relay(
+            "0.0.0.0",
+            args.port,
+            None,
+            max_mbps=args.max_mbps,
+            allow_public_peers=False,
+        )
+    except OSError as exc:
+        if tvpi_listening(args.port):
+            print(f"TVPI already runs: {local}/", flush=True)
+            if not args.no_browser:
+                webbrowser.open(f"{local}/")
+            return 0
+        print(f"Cannot use port {args.port}: {exc}", flush=True)
+        print("Another program holds it? Start with --port 8788.", flush=True)
+        pause_before_closing()
+        return 1
     lower_priority()
 
     lan = lan_address()
@@ -295,12 +401,11 @@ def main(argv: list[str] | None = None) -> int:
     if lan:
         print(f"{LAN_LABEL}:\n  http://{lan}:{args.port}/playlist.m3u", flush=True)
 
-    tunnel = None
     if not args.no_public:
         cloudflared = find_cloudflared(args.cloudflared)
         if cloudflared:
-            tunnel = Tunnel(cloudflared, args.port, relay)
-            threading.Thread(target=tunnel.run, daemon=True).start()
+            tunnel_holder.append(Tunnel(cloudflared, args.port, relay))
+            threading.Thread(target=tunnel_holder[0].run, daemon=True).start()
             cap = f"{args.max_mbps:g} Mb/s" if args.max_mbps > 0 else "no cap"
             print(f"Opening a public link (upload cap {cap})...", flush=True)
         else:
@@ -313,21 +418,17 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), stop)
 
-    def bootloader_gone() -> None:
-        if tunnel:
-            tunnel.stop()
-        os._exit(0)
-
-    exit_with_bootloader(bootloader_gone)
-
+    opener = threading.Timer(1.0, webbrowser.open, (f"{local}/",))
+    opener.daemon = True
     if not args.no_browser:
-        threading.Timer(1.0, webbrowser.open, (f"{local}/",)).start()
+        opener.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        if tunnel:
+        opener.cancel()
+        for tunnel in tunnel_holder:
             tunnel.stop()
         server.server_close()
     return 0
