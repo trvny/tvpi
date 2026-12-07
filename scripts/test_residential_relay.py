@@ -130,6 +130,14 @@ class PathRules(unittest.TestCase):
         self.assertEqual(followed, [])
 
 
+class Server(unittest.TestCase):
+    def test_second_relay_cannot_share_the_port(self) -> None:
+        first = rr.RelayServer(("127.0.0.1", 0), cast(Any, rr.RelayHandler))
+        self.addCleanup(first.server_close)
+        with self.assertRaises(OSError):
+            rr.RelayServer(first.server_address, cast(Any, rr.RelayHandler))
+
+
 class Rewrite(unittest.TestCase):
     def test_master_has_no_tokens_and_absolute_urls(self) -> None:
         relay, _ = make_relay([BASE_A])
