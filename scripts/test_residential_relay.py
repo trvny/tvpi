@@ -613,8 +613,13 @@ class SelfHosted(RelayServerCase):
         self.relay.allow_public_peers = False
         handler = cast(Any, rr.RelayHandler).__new__(rr.RelayHandler)
         handler.headers = Message()
+        handler.relay = self.relay
+        handler.path = "/healthz"
         handler.client_address = ("91.237.85.229", 1)
-        self.assertFalse(handler._private_peer())
+        handler._drop_request_body = mock.Mock()
+        handler._text = mock.Mock()
+        handler._serve(False)
+        handler._text.assert_called_once_with(403, "use the public link\n", False)
         # Loopback (the tunnel) and LAN peers still get through.
         self.assertEqual(self.get("/healthz")[0], 200)
 
