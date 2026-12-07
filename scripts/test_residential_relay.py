@@ -399,6 +399,14 @@ class Handler(RelayServerCase):
             self.opener.urls, [BASE_A + "video-2.m3u8", BASE_B + "video-2.m3u8"]
         )
 
+    def test_cache_tag_follows_a_source_switch_on_retry(self) -> None:
+        self.get("/tvpinfo.m3u8")
+        channel = self.relay.channels["tvpinfo"]
+        channel.source_index = 7  # pretend the first resolve picked another source
+        _, _, body = self.get("/tvpinfo/p/video-2.m3u8")  # 403 -> refresh -> source 3
+        self.assertIn(b"seg_1.m4s?s=3", body)
+        self.assertNotIn(b"?s=7", body)
+
     def test_segment_streamed(self) -> None:
         self.get("/tvpinfo.m3u8")
         resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B

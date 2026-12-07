@@ -592,7 +592,6 @@ class RelayHandler(BaseHTTPRequestHandler):
         if not is_playlist and not relay.slots.acquire(timeout=SLOT_WAIT_SECONDS):
             self._text(503, "relay busy\n", head)
             return
-        cache_tag = None if channel.source_index is None else str(channel.source_index)
         try:
             for attempt in (0, 1):
                 upstream = base + rel if rel is not None else target or ""
@@ -619,6 +618,9 @@ class RelayHandler(BaseHTTPRequestHandler):
                     print(f"[{channel.slug}] upstream failed: {exc}", file=sys.stderr)
                     self._text(502, "upstream failed\n", head)
                     return
+                # Read after any retry: a refresh may have switched the source.
+                index = channel.source_index
+                cache_tag = None if index is None else str(index)
                 with res:
                     self._relay_response(
                         channel.slug, base, upstream, res, head, rel, cache_tag
