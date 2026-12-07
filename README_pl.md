@@ -7,11 +7,13 @@
 
 ---
 
-> ## ⚠️ Bieżący stan: self-hosted, tylko do użytku własnego
+> ## ⚠️ Bieżący stan: działa dla wszystkich tylko przy włączonym laptopie opiekuna
 >
-> **Publiczne adresy Workera poniżej nie są usługą dla innych osób.** Jak dotąd
-> streamy działały wyłącznie z tego samego łącza, na którym działa pusher.
-> Jedyny test z innej sieci (telefon opiekuna) nie zagrał.
+> **Adresy Workera poniżej grają u każdego tylko wtedy, gdy laptop opiekuna
+> uruchamia [relay](#relay)**, i tylko dla kilku widzów naraz (całość idzie
+> przez jeden domowy upload). Gdy laptop jest wyłączony, Worker wraca do
+> manifestów z pushera, które działały wyłącznie z łącza pushera; jedyny test
+> z innej sieci (telefon opiekuna) nie zagrał.
 >
 > - TVP zwraca `GEOIP_FILTER_FAILED` (403) dla infrastruktury spoza Polski, więc
 >   GitHub Actions i Cloudflare nie mogą same pobrać tokenów dla żadnego kanału
@@ -23,17 +25,17 @@
 >   z zablokowanego IP (Cloudflare) unieważniło też bieżący token dla IP
 >   pushera, aż do następnego wysłania. Adres własnego Workera trzymaj dla
 >   siebie: cudze próby mogą zepsuć odtwarzanie także Tobie.
-> - Przeglądarki nie odtworzą streamów: CDN TVP dopuszcza tylko origin
->   `https://vod.tvp.pl` (CORS). Potrzebny jest natywny odtwarzacz (VLC, MPC-HC,
->   aplikacje oparte na ExoPlayerze).
+> - Bez relaya przeglądarki nie odtworzą streamów: CDN TVP dopuszcza tylko
+>   origin `https://vod.tvp.pl` (CORS). Relay wysyła
+>   `Access-Control-Allow-Origin: *`.
 > - Blokowane kanały opiekuna działają tylko wtedy, gdy jego laptop uruchamia
->   pusher.
+>   pusher albo relay.
 >
-> Żeby korzystać z TVPI, postaw własną kopię: własny Worker i własny pusher na
-> własnym polskim łączu domowym, a oglądaj z tego samego łącza. Zobacz
+> Własną, zawsze dostępną kopię daje własny Worker i własny pusher (opcjonalnie
+> relay) na własnym polskim łączu domowym. Zobacz
 > [Konfiguracja](#konfiguracja). Wspólny runner 24/7
-> ([issue #15](https://github.com/trvny/tvpi/issues/15)) pomógłby tylko widzom
-> na łączu tego runnera, chyba że przekazywałby też samo wideo.
+> ([issue #15](https://github.com/trvny/tvpi/issues/15)) musiałby, tak jak
+> relay, przekazywać też samo wideo.
 
 ---
 
@@ -120,6 +122,21 @@ Pierwotna ścieżka przez pliki Raw (`generate.py` w GitHub Actions commitujący
 `streams/*.m3u`) zostaje w repozytorium, ale nie działa już według harmonogramu:
 TVP blokuje runnery GitHuba.
 
+### Relay
+
+`scripts/residential_relay.py` działa na domowym komputerze z pusherem i
+przepuszcza przez to łącze każdą playlistę i segment, więc widzowie nie łączą
+się z tvp.pl i nie mogą spalić tokenów. Publiczne adresy relaya nie zawierają
+tokenów (`/<slug>.m3u8`, `/<slug>/p/<ścieżka>`); pobierane jest tylko
+`https://*.tvp.pl`, a przekierowania z upstreamu nie są wykonywane. Relay
+wystawia się tunelem (opiekun używa Cloudflare Tunnel), a jego publiczny
+adres trafia do sekretu Workera `RELAY_ORIGIN`. Dopóki
+`<RELAY_ORIGIN>/healthz` odpowiada (sprawdzane najwyżej co 30 s), Worker
+przekierowuje `/<slug>.m3u8` do relaya; w przeciwnym razie podaje wysłany
+manifest jak dotąd. Liczba równoległych pobrań jest ograniczona
+(`TVPI_RELAY_MAX_STREAMS`, domyślnie 12 ≈ 4–6 widzów); każdy widz to około
+2,5–5,5 Mb/s uploadu.
+
 ## Konfiguracja
 
 Potrzebne jest konto Cloudflare i komputer na **polskim łączu domowym**, włączony
@@ -157,6 +174,11 @@ zawsze wtedy, gdy chcesz oglądać.
    służą do własnej kopii.
 5. Dodaj `https://<twój-worker>/playlist.m3u` do natywnego odtwarzacza na tym
    samym łączu.
+6. Opcjonalnie, żeby oglądać z innych sieci: uruchom obok pushera
+   `scripts/residential_relay.py` z `TVPI_RELAY_PUBLIC_ORIGIN` ustawionym na
+   publiczny adres tunelu, skieruj tunel na `127.0.0.1:8787` i wykonaj
+   `npx wrangler secret put RELAY_ORIGIN` z tym samym adresem. Zobacz
+   [Relay](#relay).
 
 ## Uwagi
 

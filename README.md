@@ -8,12 +8,13 @@
 
 ---
 
-> ## ⚠️ Current status: self-hosted, personal use only
+> ## ⚠️ Status: plays for everyone only while the maintainer's laptop is on
 >
-> **The public Worker URLs below are not a service for other people.** So far,
-> streams have only played from the same internet connection that ran the
-> pusher. The one test from a different network (the maintainer's phone) did
-> not play.
+> **The Worker URLs below play for anyone only while the maintainer's laptop
+> runs the [relay](#relay)**, and only for a few viewers at a time (it streams
+> through one home upload). When the laptop is off, they fall back to the
+> pusher's manifests, which have only played from the pusher's own connection;
+> the one test from a different network (the maintainer's phone) did not play.
 >
 > - TVP returns `GEOIP_FILTER_FAILED` (403) to non-Polish infrastructure, so
 >   GitHub Actions and Cloudflare cannot fetch tokens themselves for any channel
@@ -25,17 +26,17 @@
 >   IP. A request from a blocked (Cloudflare) IP also made the current token
 >   stop working for the pusher's IP until the next push. Treat your Worker URL
 >   as private: other people opening it can break your own playback.
-> - Browsers can't play the streams: TVP's CDN only allows the
->   `https://vod.tvp.pl` origin (CORS). Use a native player (VLC, MPC-HC,
->   ExoPlayer-based apps).
+> - Without the relay, browsers can't play the streams: TVP's CDN only allows
+>   the `https://vod.tvp.pl` origin (CORS). The relay sends
+>   `Access-Control-Allow-Origin: *`.
 > - The maintainer's geo-blocked channels are live only while the maintainer's
->   laptop runs the pusher.
+>   laptop runs the pusher or the relay.
 >
-> To use TVPI, run your own copy: your own Worker plus your own pusher on your
-> own Polish home connection, and watch from that same connection. See
+> For your own always-available copy, run your own Worker plus your own pusher
+> (and optionally relay) on your own Polish home connection. See
 > [Setup](#setup). A shared 24/7 runner
-> ([issue #15](https://github.com/trvny/tvpi/issues/15)) would only help viewers
-> on that runner's own connection, unless it also relayed the video.
+> ([issue #15](https://github.com/trvny/tvpi/issues/15)) would need to relay
+> the video too, as the relay does.
 
 ---
 
@@ -121,6 +122,20 @@ The original raw-file path (`generate.py` in GitHub Actions committing
 `streams/*.m3u`) is kept in the repo but no longer runs on a schedule:
 TVP geo-blocks GitHub's runners.
 
+### Relay
+
+`scripts/residential_relay.py` runs on the pusher's home machine and streams
+every playlist and segment through that connection, so viewers never contact
+tvp.pl and can't burn its tokens. Public relay URLs carry no tokens
+(`/<slug>.m3u8`, `/<slug>/p/<path>`); only `https://*.tvp.pl` is fetched and
+upstream redirects aren't followed. Expose it with a tunnel (the maintainer
+uses Cloudflare Tunnel) and store its public origin in the Worker secret
+`RELAY_ORIGIN`. While `<RELAY_ORIGIN>/healthz` answers (checked at most every
+30 s), the Worker redirects `/<slug>.m3u8` to the relay; otherwise it serves
+the pushed manifest as before. Concurrent upstream transfers are capped
+(`TVPI_RELAY_MAX_STREAMS`, default 12 ≈ 4–6 viewers); each viewer costs
+roughly 2.5–5.5 Mb/s of upload.
+
 ## Setup
 
 You need a Cloudflare account and a machine on a **Polish home connection** that
@@ -158,6 +173,11 @@ is on whenever you want to watch.
    a self-hosted copy.
 5. Add `https://<your-worker>/playlist.m3u` to a native player on the same
    connection.
+6. Optional, to watch from other networks: keep
+   `scripts/residential_relay.py` running next to the pusher with
+   `TVPI_RELAY_PUBLIC_ORIGIN` set to its public tunnel URL, point a tunnel at
+   `127.0.0.1:8787`, and run `npx wrangler secret put RELAY_ORIGIN` with that
+   same URL. See [Relay](#relay).
 
 ## Notes
 

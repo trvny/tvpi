@@ -81,3 +81,63 @@ test("legacy playlist and normalized manifest still share the catalog", async ()
   assert.equal(calls.lastGetKey, "manifests/tvp1.m3u8");
   assert.match(await hls.text(), /#EXTM3U/);
 });
+
+async function withFetch(impl, fn) {
+  const original = globalThis.fetch;
+  const fetches = [];
+  globalThis.fetch = async (input, init) => {
+    fetches.push(String(input));
+    return impl(String(input), init);
+  };
+  try {
+    await fn(fetches);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test("healthy relay: .m3u8 redirects there, .m3u points at the stable .m3u8", async () => {
+  const relay = "https://relay-up.example";
+  const { env, calls } = environment();
+  env.RELAY_ORIGIN = relay + "/";
+  await withFetch(async () => new Response("ok"), async (fetches) => {
+    const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
+    assert.equal(hls.status, 302);
+    assert.equal(hls.headers.get("location"), relay + "/tvp1.m3u8");
+    assert.equal(hls.headers.get("x-source"), "relay");
+    const nested = await tvpi.fetch(new Request(ORIGIN + "/tvpinfo.m3u"), env, ctx);
+    assert.equal(nested.status, 200);
+    const body = await nested.text();
+    assert.ok(body.includes(ORIGIN + "/tvpinfo.m3u8"));
+    assert.ok(!body.includes("tvp.pl/token"));
+    assert.deepEqual(fetches, [relay + "/healthz"], "health is cached between requests");
+  });
+  assert.equal(calls.get, 0, "relay path does not read R2");
+});
+
+test("unknown slug never consults the relay", async () => {
+  const { env } = environment();
+  env.RELAY_ORIGIN = "https://relay-unknown.example";
+  await withFetch(async () => new Response("nope", { status: 404 }), async (fetches) => {
+    await tvpi.fetch(new Request(ORIGIN + "/robots.m3u8"), env, ctx).catch(() => null);
+    assert.ok(!fetches.some((u) => u.startsWith("https://relay-unknown.example")));
+  });
+});
+
+test("relay down, timing out or unset: existing pushed-manifest path", async () => {
+  for (const relay of ["https://relay-down.example", "https://relay-timeout.example", ""]) {
+    const { env } = environment();
+    if (relay) env.RELAY_ORIGIN = relay;
+    await withFetch(async (url) => {
+      if (url.startsWith("https://relay-timeout.example")) {
+        throw new DOMException("timeout", "TimeoutError");
+      }
+      return new Response("down", { status: 502 });
+    }, async (fetches) => {
+      const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
+      assert.equal(hls.status, 200, relay || "unset");
+      assert.equal(hls.headers.get("x-source"), "push-manifest");
+      if (!relay) assert.deepEqual(fetches, []);
+    });
+  }
+});
