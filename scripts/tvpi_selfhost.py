@@ -413,10 +413,14 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_public:
         cloudflared = find_cloudflared(args.cloudflared)
         if cloudflared:
-            tunnel_holder.append(Tunnel(cloudflared, args.port, relay))
-            threading.Thread(target=tunnel_holder[0].run, daemon=True).start()
-            cap = f"{args.max_mbps:g} Mb/s" if args.max_mbps > 0 else "no cap"
-            print(f"Opening a public link (upload cap {cap})...", flush=True)
+            try:
+                tunnel_holder.append(Tunnel(cloudflared, args.port, relay))
+            except OSError as exc:  # temp config not writable: home still works
+                print(f"No public link ({exc}): home network only.", flush=True)
+            else:
+                threading.Thread(target=tunnel_holder[0].run, daemon=True).start()
+                cap = f"{args.max_mbps:g} Mb/s" if args.max_mbps > 0 else "no cap"
+                print(f"Opening a public link (upload cap {cap})...", flush=True)
         else:
             print("cloudflared not found: home network only.", flush=True)
 
