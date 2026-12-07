@@ -11,10 +11,12 @@
 >
 > **Publiczne adresy Workera poniżej nie są usługą dla innych osób.** Jak dotąd
 > streamy działały wyłącznie z tego samego łącza, na którym działa pusher.
-> Otwarte z innej sieci nie grają.
+> Jedyny test z innej sieci (telefon opiekuna) nie zagrał.
 >
 > - TVP zwraca `GEOIP_FILTER_FAILED` (403) dla infrastruktury spoza Polski, więc
->   GitHub Actions i Cloudflare nie mogą same pobrać tokenów. Komputer na
+>   GitHub Actions i Cloudflare nie mogą same pobrać tokenów dla żadnego kanału
+>   poza TVP Info (API go nie blokuje; czy adres TVP Info pobrany przez
+>   Cloudflare zagra u widzów, nie sprawdzono). Komputer na
 >   polskim łączu domowym uruchamia `scripts/residential_push.py` i wysyła
 >   świeże manifesty HLS do Workera.
 > - Podpisane adresy TVP z tych manifestów działały tylko z IP pushera. Żądanie
@@ -24,7 +26,8 @@
 > - Przeglądarki nie odtworzą streamów: CDN TVP dopuszcza tylko origin
 >   `https://vod.tvp.pl` (CORS). Potrzebny jest natywny odtwarzacz (VLC, MPC-HC,
 >   aplikacje oparte na ExoPlayerze).
-> - Streamy opiekuna działają tylko wtedy, gdy jego laptop uruchamia pusher.
+> - Blokowane kanały opiekuna działają tylko wtedy, gdy jego laptop uruchamia
+>   pusher.
 >
 > Żeby korzystać z TVPI, postaw własną kopię: własny Worker i własny pusher na
 > własnym polskim łączu domowym, a oglądaj z tego samego łącza. Zobacz
@@ -130,9 +133,13 @@ zawsze wtedy, gdy chcesz oglądać.
    `wrangler deploy`).
 3. Skieruj pusher na swojego Workera: zmień `WORKER_BASE` w
    `scripts/residential_push.py`.
-4. Na komputerze domowym uruchamiaj pusher według harmonogramu (Harmonogram
-   zadań, cron albo timer systemd), mniej więcej co 12 minut:
-   `TVPI_PUSH_TOKEN=<twój PUSH_TOKEN> python3 scripts/residential_push.py`.
+4. Na komputerze domowym wpisz swój `PUSH_TOKEN` do zmiennej środowiskowej
+   `TVPI_PUSH_TOKEN` konta, które uruchamia pusher (zmienna użytkownika w
+   Windows, `EnvironmentFile=` czytelny tylko dla Ciebie w systemd), a nie do
+   linii poleceń, którą zapamiętuje historia powłoki. Potem uruchamiaj
+   `python3 scripts/residential_push.py` według harmonogramu (Harmonogram
+   zadań, cron albo timer systemd), mniej więcej co 12 minut, jeden przebieg
+   naraz.
    Instalatory w `scripts/` konfigurują runnery wolontariuszy dla Workera
    opiekuna (gotowy pusher, poświadczenie zatwierdzane przez opiekuna); nie
    służą do własnej kopii.

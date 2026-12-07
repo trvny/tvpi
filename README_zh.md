@@ -9,12 +9,12 @@
 
 > ## ⚠️ 当前状态：自托管，仅供个人使用
 >
-> **下面的公共 Worker 地址不是面向他人的服务。** 到目前为止，只有在运行推送器的同一网络连接上才能播放；从其他网络打开会失败。
+> **下面的公共 Worker 地址不是面向他人的服务。** 到目前为止，只有在运行推送器的同一网络连接上才能播放；唯一一次从其他网络（维护者的手机）进行的测试未能播放。
 >
-> - TVP 对非波兰基础设施返回 `GEOIP_FILTER_FAILED`（403），因此 GitHub Actions 和 Cloudflare 无法自行获取 token。由一台使用波兰家庭网络的设备运行 `scripts/residential_push.py`，把新的 HLS manifest 推送到 Worker。
+> - TVP 对非波兰基础设施返回 `GEOIP_FILTER_FAILED`（403），因此除 TVP Info 外（其 API 未做地理封锁；由 Cloudflare 获取的 TVP Info URL 能否为观众播放尚未验证），GitHub Actions 和 Cloudflare 无法自行获取任何频道的 token。由一台使用波兰家庭网络的设备运行 `scripts/residential_push.py`，把新的 HLS manifest 推送到 Worker。
 > - 这些 manifest 中的 TVP 签名 URL 只在推送器的 IP 上播放成功过。来自被封锁 IP（Cloudflare）的请求还会让当前 token 在推送器 IP 上也失效，直到下一次推送。请把自己的 Worker 地址当作私密地址：他人访问可能会破坏你自己的播放。
 > - 浏览器无法播放：TVP CDN 的 CORS 只允许 `https://vod.tvp.pl` 来源。请使用原生播放器（VLC、MPC-HC、基于 ExoPlayer 的应用）。
-> - 维护者的直播只有在维护者的笔记本运行推送器时才可用。
+> - 维护者那些被地理封锁的频道只有在维护者的笔记本运行推送器时才可用。
 >
 > 想使用 TVPI，请运行自己的副本：自己的 Worker，加上在自己波兰家庭网络上运行的推送器，并在同一网络连接上观看。见[设置](#设置)。共享的 24/7 runner（[issue #15](https://github.com/trvny/tvpi/issues/15)）只能帮助该 runner 所在网络上的观众，除非它同时转发视频。
 
@@ -86,7 +86,7 @@ Worker 的合并播放列表不会提前解析 token，而是列出稳定频道�
 1. Fork 本仓库。
 2. 创建自己的 D1 数据库和 R2 bucket，把你的 account ID、数据库 ID 和 bucket 名称写入 `worker/wrangler.jsonc`，应用 D1 schema（`wrangler d1 migrations apply <database_name> --remote`），设置随机的 `PUSH_TOKEN` secret，然后部署 Worker（`worker/`，使用 `wrangler deploy`）。
 3. 让推送器指向你的 Worker：修改 `scripts/residential_push.py` 中的 `WORKER_BASE`。
-4. 在家里的设备上按计划运行推送器（任务计划程序、cron 或 systemd timer），约每 12 分钟一次：`TVPI_PUSH_TOKEN=<你的 PUSH_TOKEN> python3 scripts/residential_push.py`。`scripts/` 中的安装脚本用于为维护者的 Worker 配置志愿者 runner（预构建推送器、需维护者批准的凭据），不适用于自托管副本。
+4. 在家里的设备上，把你的 `PUSH_TOKEN` 写入运行推送器的账号的 `TVPI_PUSH_TOKEN` 环境变量（Windows 用户环境变量；systemd 下使用仅自己可读的 `EnvironmentFile=`），不要写在命令行里，以免被 shell 历史记录保存。然后按计划运行 `python3 scripts/residential_push.py`（任务计划程序、cron 或 systemd timer），约每 12 分钟一次，同一时间只运行一个。`scripts/` 中的安装脚本用于为维护者的 Worker 配置志愿者 runner（预构建推送器、需维护者批准的凭据），不适用于自托管副本。
 5. 在同一网络上的原生播放器中添加 `https://<你的-worker>/playlist.m3u`。
 
 ## 备注

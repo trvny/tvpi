@@ -12,10 +12,13 @@
 >
 > **The public Worker URLs below are not a service for other people.** So far,
 > streams have only played from the same internet connection that ran the
-> pusher. Opened from any other network, they fail.
+> pusher. The one test from a different network (the maintainer's phone) did
+> not play.
 >
 > - TVP returns `GEOIP_FILTER_FAILED` (403) to non-Polish infrastructure, so
->   GitHub Actions and Cloudflare cannot fetch tokens themselves. A machine on a
+>   GitHub Actions and Cloudflare cannot fetch tokens themselves for any channel
+>   except TVP Info (not geo-blocked at the API; whether a Cloudflare-resolved
+>   TVP Info URL plays for viewers is not verified). A machine on a
 >   Polish home connection runs `scripts/residential_push.py` and pushes fresh
 >   HLS manifests to the Worker.
 > - The signed TVP URLs in those manifests have only played from the pusher's
@@ -25,8 +28,8 @@
 > - Browsers can't play the streams: TVP's CDN only allows the
 >   `https://vod.tvp.pl` origin (CORS). Use a native player (VLC, MPC-HC,
 >   ExoPlayer-based apps).
-> - The maintainer's streams are live only while the maintainer's laptop runs
->   the pusher.
+> - The maintainer's geo-blocked channels are live only while the maintainer's
+>   laptop runs the pusher.
 >
 > To use TVPI, run your own copy: your own Worker plus your own pusher on your
 > own Polish home connection, and watch from that same connection. See
@@ -131,9 +134,12 @@ is on whenever you want to watch.
    `wrangler deploy`).
 3. Point the pusher at your Worker: change `WORKER_BASE` in
    `scripts/residential_push.py`.
-4. On the home machine, run the pusher on a timer (Task Scheduler, cron or a
-   systemd timer), about every 12 minutes:
-   `TVPI_PUSH_TOKEN=<your PUSH_TOKEN> python3 scripts/residential_push.py`.
+4. On the home machine, put your `PUSH_TOKEN` into the `TVPI_PUSH_TOKEN`
+   environment variable of the account that runs the pusher (a user
+   environment variable on Windows, an `EnvironmentFile=` readable only by you
+   under systemd), not on the command line where shell history keeps it. Then
+   run `python3 scripts/residential_push.py` on a timer (Task Scheduler, cron
+   or a systemd timer), about every 12 minutes, one run at a time.
    The installers in `scripts/` set up volunteer runners for the maintainer's
    Worker (prebuilt pusher, maintainer-approved credential); they don't target
    a self-hosted copy.
