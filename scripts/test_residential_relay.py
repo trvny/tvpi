@@ -143,6 +143,13 @@ class Rewrite(unittest.TestCase):
         )
         self.assertEqual(resolver.calls, [None, 3])  # source index stays sticky
 
+    def test_bare_media_playlist_source_is_refused(self) -> None:
+        def media_only(_channel_id: str, _preferred: int | None):
+            return BASE_A + "video-2.m3u8", MEDIA, 1
+
+        channel = rr.Channel("tvpinfo", "399699", resolver=media_only)
+        self.assertIsNone(channel.resolve())
+
     def test_concurrent_stale_reports_refresh_once(self) -> None:
         relay, resolver = make_relay([BASE_A, BASE_B, "https://cdn-c.tvp.pl/x/"])
         channel = relay.channels["tvpinfo"]

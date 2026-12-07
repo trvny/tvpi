@@ -157,9 +157,12 @@ class Channel:
             if not resolved:
                 return None if stale_base is not None else current
             _, manifest, index = resolved
-            base = manifest_base(manifest)
+            # A bare media playlist would be cached as a frozen window; refuse it so
+            # the Worker's channel probe fails and keeps the pushed-manifest path.
+            is_master = "#EXT-X-STREAM-INF" in manifest.upper()
+            base = manifest_base(manifest) if is_master else None
             if not base or not allowed_upstream(base):
-                print(f"[{self.slug}] resolved base rejected", file=sys.stderr)
+                print(f"[{self.slug}] resolved source rejected", file=sys.stderr)
                 return None if stale_base is not None else current
             # Sticky source: variants and segment numbering stay stable mid-session.
             self.source_index = index
