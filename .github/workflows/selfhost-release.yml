@@ -81,7 +81,8 @@ jobs:
               if ($ok) { break }
             }
             if (-not $ok) { throw "relay did not start" }
-            $m3u = (Invoke-WebRequest http://127.0.0.1:18787/playlist.m3u -UseBasicParsing).Content
+            # curl: Invoke-WebRequest returns bytes for audio/x-mpegurl.
+            $m3u = curl.exe -fsS http://127.0.0.1:18787/playlist.m3u | Out-String
             $entries = ([regex]::Matches($m3u, '\.m3u8')).Count
             if ($entries -ne 9) { throw "playlist.m3u has $entries entries" }
           } finally {
