@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import collections
 import ctypes
+import http.client
 import math
 import os
 import re
@@ -25,7 +26,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable
@@ -118,12 +118,18 @@ def lan_address() -> str | None:
 
 def tvpi_listening(port: int) -> bool:
     """True when the port is held by a TVPI relay (not some other program)."""
+    # http.client, not urlopen: no redirects to some other listener.
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
-        url = f"http://127.0.0.1:{port}/healthz"
-        with urllib.request.urlopen(url, timeout=3) as res:  # noqa: S310 (local)
-            return res.headers.get("Server", "").startswith("tvpi-relay")
-    except OSError:
-        return False
+        conn.request("GET", "/healthz")
+        res = conn.getresponse()
+        return res.status == 200 and (res.getheader("Server") or "").startswith(
+            "tvpi-relay"
+        )
+    except (OSError, http.client.HTTPException, ValueError):
+        return False  # whatever holds the port, it isn't TVPI
+    finally:
+        conn.close()
 
 
 def pause_before_closing() -> None:
@@ -260,28 +266,26 @@ def _die_with_parent() -> None:
         _PRCTL(PR_SET_PDEATHSIG, signal.SIGTERM)
 
 
-def empty_cloudflared_config() -> str:
+def minimal_cloudflared_config() -> str:
     """A quick tunnel won't start next to an existing ~/.cloudflared config,
-    so point cloudflared at a minimal one of ours (an empty file logs an ERR)."""
-    path = Path(tempfile.gettempdir()) / "tvpi-cloudflared.yml"
-    content = "no-autoupdate: true\n"
-    try:
-        if not path.is_file() or path.read_text(encoding="utf-8") != content:
-            path.write_text(content, encoding="utf-8")
-    except OSError:
-        pass
-    return str(path)
+    so point cloudflared at a minimal one of ours (an empty file logs an ERR).
+    mkstemp: fresh private file, nothing predictable in a shared temp dir."""
+    fd, path = tempfile.mkstemp(prefix="tvpi-cloudflared-", suffix=".yml")
+    with os.fdopen(fd, "w", encoding="utf-8") as config:
+        config.write("no-autoupdate: true\n")
+    return path
 
 
 class Tunnel:
     """Keeps one cloudflared quick tunnel running; restarts it if it dies."""
 
     def __init__(self, cloudflared: str, port: int, relay: Relay) -> None:
+        self.config = minimal_cloudflared_config()
         self.command = [
             cloudflared,
             "tunnel",
             "--config",
-            empty_cloudflared_config(),
+            self.config,
             "--no-autoupdate",
             "--url",
             f"http://127.0.0.1:{port}",
@@ -341,8 +345,9 @@ class Tunnel:
                     flush=True,
                 )
         process.wait()
-        if not url and not self.stopping:
-            print("cloudflared stopped without a link:", flush=True)
+        if not self.stopping:
+            # Covers "no URL", "URL but never connected" and a later drop.
+            print(f"cloudflared exited ({process.returncode}):", flush=True)
             for line in recent:
                 print(f"  {line}", flush=True)
 
@@ -354,6 +359,10 @@ class Tunnel:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.process.kill()
+        try:
+            os.remove(self.config)
+        except OSError:
+            pass
 
 
 def main(argv: list[str] | None = None) -> int:

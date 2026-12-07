@@ -615,6 +615,20 @@ class RelayHandler(BaseHTTPRequestHandler):
             scheme = "https"
         return f"{scheme}://{host}"
 
+    def _host_is_address(self) -> bool:
+        """Host is an IP literal or localhost (what local viewers type)."""
+        host = self.headers.get("Host", "")
+        name = host[1:].split("]", 1)[0] if host.startswith("[") else (
+            host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+        )
+        if name.lower() == "localhost":
+            return True
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            return False
+        return True
+
     def _playlist_m3u(self, head: bool) -> None:
         origin = self._request_origin()
         lines = ["#EXTM3U"]
@@ -638,8 +652,13 @@ class RelayHandler(BaseHTTPRequestHandler):
         links = refresh = ""
         # LAN address and public link: only for this machine's/LAN's own browser,
         # never for tunnel visitors or cross-site scripts (no CORS on this page,
-        # and none when the browser marks the request as cross-origin).
-        if self._local_peer() and not self.headers.get("Origin"):
+        # none when the browser marks the request as cross-origin, and none for
+        # a domain-name Host, which is what a DNS-rebinding page would send).
+        if (
+            self._local_peer()
+            and not self.headers.get("Origin")
+            and self._host_is_address()
+        ):
             links = "".join(
                 f"<p>{esc(label)}: <code>{esc(url)}/playlist.m3u</code></p>"
                 for label, url in sorted(list(self.relay.links.items()))

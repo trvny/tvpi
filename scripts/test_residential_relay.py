@@ -602,6 +602,12 @@ class SelfHosted(RelayServerCase):
         self.assertNotIn("Access-Control-Allow-Origin", headers)
         _, _, body = self.get("/", {"Origin": "https://evil.example"})
         self.assertNotIn(b"secret-words", body)
+        # DNS rebinding: same-origin to the browser, but the Host is a name.
+        _, _, rebound = self.get("/", {"Host": "evil.example:8787"})
+        self.assertNotIn(b"secret-words", rebound)
+        for host in ("127.0.0.1:8787", "localhost:8787", "[::1]:8787", "10.0.0.5"):
+            _, _, own = self.get("/", {"Host": host})
+            self.assertIn(b"secret-words", own, host)
 
     def test_public_peers_refused_in_self_hosted_mode(self) -> None:
         self.relay.allow_public_peers = False
