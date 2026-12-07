@@ -286,6 +286,14 @@ class Handler(RelayServerCase):
         self.assertEqual((status, body), (200, b"\x00\x01segment"))
         self.assertEqual(headers["Content-Type"], "video/mp4")
 
+    def test_truncated_playlist_answers_502(self) -> None:
+        self.get("/tvpinfo.m3u8")
+        resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
+        short = FakeResponse(MEDIA.encode()[:40], "application/vnd.apple.mpegurl")
+        short.headers.replace_header("Content-Length", str(len(MEDIA.encode())))
+        with mock.patch.object(self.opener, "open", return_value=short):
+            self.assertEqual(self.get("/tvpinfo/p/video-2.m3u8")[0], 502)
+
     def test_busy_relay_answers_503(self) -> None:
         self.get("/tvpinfo.m3u8")
         for _ in range(2):

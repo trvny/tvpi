@@ -447,6 +447,11 @@ class RelayHandler(BaseHTTPRequestHandler):
             if len(body) > PLAYLIST_LIMIT_BYTES:
                 self._text(502, "playlist too large\n", head)
                 return
+            declared = res.headers.get("Content-Length", "")
+            if declared.isdigit() and len(body) != int(declared):
+                # A short read at EOF doesn't raise; never rewrite a cut-off playlist.
+                self._text(502, "upstream playlist truncated\n", head)
+                return
             text = self.relay.rewrite_playlist(
                 slug, body.decode("utf-8", errors="replace"), upstream, base
             )
