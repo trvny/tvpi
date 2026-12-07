@@ -33,11 +33,36 @@
 > - The maintainer's geo-blocked channels are live only while the maintainer's
 >   laptop runs the pusher or the relay.
 >
-> For your own always-available copy, run your own Worker plus your own pusher
-> (and optionally relay) on your own Polish home connection. See
-> [Setup](#setup). A shared 24/7 runner
+> For your own copy, run the [self-hosted package](#watch-from-your-own-home-connection)
+> on your own Polish home connection (no account, no Worker), or the full
+> Worker setup (see [Setup](#setup)). A shared 24/7 runner
 > ([issue #15](https://github.com/trvny/tvpi/issues/15)) would need to relay
 > the video too, as the relay does.
+
+---
+
+## Watch from your own home connection
+
+Download the package for your system from the
+[latest release](https://github.com/trvny/tvpi/releases/tag/tvpi-latest) and
+start it on a computer on a **Polish home connection**:
+
+1. **Windows x64:** extract `tvpi-windows-x64.zip`, double-click `tvpi.exe`
+   (first start: SmartScreen "More info" -> "Run anyway", then allow network
+   access). **Linux x64/arm64:** extract the tarball, run `./tvpi`.
+2. A page opens with the links; open `playlist.m3u` from it in VLC, Kodi,
+   Kanarek or any IPTV app.
+
+You get three addresses, all serving the same channels:
+`http://127.0.0.1:8787` (this computer), `http://<its LAN IP>:8787` (devices at
+home), and a public `https://<random>.trycloudflare.com` link from a
+[Cloudflare quick tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+(bundled `cloudflared`, no account; Cloudflare offers quick tunnels for
+testing and development). The public link changes on every start and anyone
+who has it can watch; viewers through it share a 10 Mb/s upload cap
+(`--max-mbps`), home viewers are not capped. `--no-public` keeps it to your
+network. Closing the window stops everything. The package is the [relay](#relay)
+(`scripts/tvpi_selfhost.py`) built with PyInstaller.
 
 ---
 
@@ -138,9 +163,13 @@ relay. Otherwise it takes the normal path: a fresh pushed manifest (GET only),
 then the fallback chain, where players fetch TVP URLs directly again.
 Each viewer costs 1.5–8.4 Mb/s of upload, depending on the variant
 their player picks (TVP Info: 1080p is 8.4 Mb/s).
-`TVPI_RELAY_MAX_MBPS` caps the media sent to all viewers together (default:
-no cap); players then drop to a lower quality instead of saturating the home
-line. `TVPI_RELAY_MAX_VARIANT_KBPS` hides variants above a bitrate (default:
+`TVPI_RELAY_MAX_MBPS` caps the media sent to all remote viewers together
+(default: no cap; viewers on loopback or the LAN without a
+`Cf-Connecting-Ip` header use no upload and are never capped); players then
+drop to a lower quality instead of saturating the home line. Without
+`TVPI_RELAY_PUBLIC_ORIGIN` playlist URIs are root-relative, so one relay
+serves every host name viewers use; `/playlist.m3u` lists all channels and
+`/` is a small status page. `TVPI_RELAY_MAX_VARIANT_KBPS` hides variants above a bitrate (default:
 all; the lowest variant always stays, even above the ceiling), and
 `TVPI_RELAY_MAX_STREAMS` caps concurrent proxied segment transfers
 (default 24; playlists use a separate pool of 8). Complete `/p/` segments (200 with a
@@ -181,9 +210,6 @@ is on whenever you want to watch.
    or a systemd timer), about every 12 minutes, one run at a time. Needs
    Python 3.10 or newer (on Windows the command is usually `py -3` instead of
    `python3`).
-   The installers in `scripts/` set up volunteer runners for the maintainer's
-   Worker (prebuilt pusher, maintainer-approved credential); they don't target
-   a self-hosted copy.
 5. Add `https://<your-worker>/playlist.m3u` to a native player on the same
    connection.
 6. Optional, to watch from other networks: set the environment variable

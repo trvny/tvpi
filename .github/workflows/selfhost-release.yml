@@ -1,0 +1,256 @@
+name: Self-hosted release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/residential_push.py"
+      - "scripts/residential_relay.py"
+      - "scripts/tvpi_selfhost.py"
+      - "scripts/tvpi_selfhost_readme.txt"
+      - "scripts/test_*.py"
+      - ".github/workflows/selfhost-release.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/residential_push.py"
+      - "scripts/residential_relay.py"
+      - "scripts/tvpi_selfhost.py"
+      - "scripts/tvpi_selfhost_readme.txt"
+      - "scripts/test_*.py"
+      - ".github/workflows/selfhost-release.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: selfhost-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Bundled unmodified (Apache-2.0). Digests from the GitHub release assets.
+  CLOUDFLARED_VERSION: "2026.12.0"
+  CLOUDFLARED_SHA256_WINDOWS_X64: "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba"
+  CLOUDFLARED_SHA256_LINUX_X64: "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef"
+  CLOUDFLARED_SHA256_LINUX_ARM64: "113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+
+      - name: Unit tests
+        shell: pwsh
+        working-directory: scripts
+        run: python -m unittest discover -p "test_*.py"
+
+      - name: Build
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pyinstaller
+          pyinstaller --clean --onefile --name tvpi --paths scripts scripts/tvpi_selfhost.py
+
+      - name: Fetch cloudflared
+        shell: pwsh
+        run: |
+          $base = "https://github.com/cloudflare/cloudflared/releases/download/$env:CLOUDFLARED_VERSION"
+          Invoke-WebRequest "$base/cloudflared-windows-amd64.exe" -OutFile cloudflared.exe
+          $hash = (Get-FileHash cloudflared.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:CLOUDFLARED_SHA256_WINDOWS_X64) { throw "cloudflared sha256 mismatch: $hash" }
+          Invoke-WebRequest "https://raw.githubusercontent.com/cloudflare/cloudflared/$env:CLOUDFLARED_VERSION/LICENSE" -OutFile LICENSE-cloudflared.txt
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/tvpi.exe -ArgumentList '--no-public', '--no-browser', '--port', '18787' -PassThru
+          try {
+            $ok = $false
+            foreach ($i in 1..30) {
+              Start-Sleep 1
+              try { $ok = (Invoke-WebRequest http://127.0.0.1:18787/healthz -UseBasicParsing).StatusCode -eq 200 } catch { }
+              if ($ok) { break }
+            }
+            if (-not $ok) { throw "relay did not start" }
+            $m3u = (Invoke-WebRequest http://127.0.0.1:18787/playlist.m3u -UseBasicParsing).Content
+            $entries = ([regex]::Matches($m3u, '\.m3u8')).Count
+            if ($entries -ne 9) { throw "playlist.m3u has $entries entries" }
+          } finally {
+            Stop-Process -Id $p.Id -Force
+          }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item dist/tvpi.exe, cloudflared.exe, LICENSE-cloudflared.txt package/
+          Copy-Item scripts/tvpi_selfhost_readme.txt package/README.txt
+          Compress-Archive -Path package/* -DestinationPath tvpi-windows-x64.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tvpi-windows-x64
+          path: tvpi-windows-x64.zip
+          if-no-files-found: error
+
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-slim
+            arch: x64
+            cloudflared: cloudflared-linux-amd64
+            sha_var: CLOUDFLARED_SHA256_LINUX_X64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+            cloudflared: cloudflared-linux-arm64
+            sha_var: CLOUDFLARED_SHA256_LINUX_ARM64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.14"
+
+      - name: Unit tests
+        shell: bash
+        working-directory: scripts
+        run: python -m unittest discover -p "test_*.py"
+
+      - name: Build
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check pyinstaller
+          pyinstaller --clean --onefile --name tvpi --paths scripts scripts/tvpi_selfhost.py
+
+      - name: Fetch cloudflared
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ env[matrix.sha_var] }}
+        run: |
+          base="https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED_VERSION"
+          curl -fsSL "$base/${{ matrix.cloudflared }}" -o cloudflared
+          echo "$EXPECTED_SHA256  cloudflared" | sha256sum -c -
+          chmod 0755 cloudflared
+          curl -fsSL "https://raw.githubusercontent.com/cloudflare/cloudflared/$CLOUDFLARED_VERSION/LICENSE" -o LICENSE-cloudflared.txt
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          ./dist/tvpi --no-public --no-browser --port 18787 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 30); do
+            curl -fs http://127.0.0.1:18787/healthz >/dev/null && break
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:18787/healthz
+          entries="$(curl -fs http://127.0.0.1:18787/playlist.m3u | grep -c '\.m3u8$')"
+          test "$entries" -eq 9
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir package
+          install -m 0755 dist/tvpi package/tvpi
+          install -m 0755 cloudflared package/cloudflared
+          install -m 0644 LICENSE-cloudflared.txt package/LICENSE-cloudflared.txt
+          install -m 0644 scripts/tvpi_selfhost_readme.txt package/README.txt
+          tar -C package -czf "tvpi-linux-${{ matrix.arch }}.tar.gz" .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tvpi-linux-${{ matrix.arch }}
+          path: tvpi-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tvpi-windows-x64
+          path: .
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tvpi-linux-x64
+          path: .
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: tvpi-linux-arm64
+          path: .
+
+      - name: Publish rolling release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="tvpi-latest"
+          title="TVPI self-hosted"
+          assets=(
+            tvpi-windows-x64.zip
+            tvpi-linux-x64.tar.gz
+            tvpi-linux-arm64.tar.gz
+          )
+          set_tag_ref() {
+            if ! gh api --method PATCH \
+              "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
+              -f sha="$GITHUB_SHA" \
+              -F force=true >/dev/null 2>&1; then
+              gh api --method POST \
+                "repos/$GITHUB_REPOSITORY/git/refs" \
+                -f ref="refs/tags/$tag" \
+                -f sha="$GITHUB_SHA" >/dev/null
+            fi
+          }
+
+          cat > release-notes.md <<'EOF_NOTES'
+          Watch TVP channels from your own Polish home connection: on this computer, on every device in your home network, and through a public link.
+
+          **Windows x64:** extract the ZIP and double-click `tvpi.exe` (first start: SmartScreen "More info -> Run anyway", then allow network access).
+          **Linux x64/arm64:** extract the tarball and run `./tvpi` (glibc 2.35+).
+
+          A page opens with the playlist links. The public link is a Cloudflare quick tunnel (random address on every start, anyone who has it can watch; viewers through it share a 10 Mb/s upload cap, change with `--max-mbps`). `--no-public` keeps it to your home network. Closing the window stops everything. Bundles unmodified [cloudflared](https://github.com/cloudflare/cloudflared) (Apache-2.0).
+          EOF_NOTES
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${assets[@]}" --clobber
+            gh release edit "$tag" \
+              --target "$GITHUB_SHA" \
+              --title "$title" \
+              --notes-file release-notes.md \
+              --latest
+            set_tag_ref
+          else
+            set_tag_ref
+            gh release create "$tag" \
+              "${assets[@]}" \
+              --verify-tag \
+              --title "$title" \
+              --notes-file release-notes.md \
+              --latest
+          fi

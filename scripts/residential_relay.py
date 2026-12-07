@@ -42,6 +42,8 @@ import os
 import re
 import gzip
 import hashlib
+import html
+import ipaddress
 import secrets
 import socket
 import sys
@@ -80,6 +82,20 @@ TOKEN_COMPONENT_RE = re.compile(r"[A-Za-z0-9_=-]{20,}")
 MEDIA_SUFFIXES = (".m4s", ".ts", ".mp4", ".m4a", ".m4v", ".aac", ".vtt", ".key")
 ATTRIBUTE_RE = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
 
+HOST_HEADER_RE = re.compile(r"[A-Za-z0-9.-]+(:\d{1,5})?")
+TVP_LOGO = "https://s.tvp.pl/files/tvp.pl/images/vod-logo-header.png"
+# Display names, same as worker/src/channels.ts.
+CHANNEL_NAMES = {
+    "tvp1": "TVP 1 HD",
+    "tvp2": "TVP 2 HD",
+    "tvpinfo": "TVP Info",
+    "tvpsport": "TVP Sport",
+    "tvpdokument": "TVP Dokument",
+    "tvpnauka": "TVP Nauka",
+    "tvprozrywka": "TVP Rozrywka",
+    "tvphistoria": "TVP Historia",
+    "tvpmuzyka": "TVP Muzyka i Koncerty",
+}
 MASTER_PATH_RE = re.compile(r"^/([a-z0-9]+)\.m3u8$")
 RELATIVE_PATH_RE = re.compile(r"^/([a-z0-9]+)/p/(.+)$")
 ALIAS_PATH_RE = re.compile(r"^/([a-z0-9]+)/x/([A-Za-z0-9_-]{8,64})$")
@@ -384,13 +400,18 @@ def bandwidth_of(tag: str) -> int | None:
 class Relay:
     def __init__(
         self,
-        public_origin: str,
+        public_origin: str | None,
         max_streams: int = 24,
         channels: dict[str, Channel] | None = None,
         max_mbps: float = 0,
         max_variant_kbps: int = 0,
     ) -> None:
-        self.public_origin = public_origin.rstrip("/")
+        # Empty: root-relative URIs (`/<slug>/p/...`), so one playlist serves every
+        # host a viewer used (LAN IP, localhost, quick tunnel). Set it only when
+        # players arrive through a redirect from elsewhere (the Worker's 302).
+        self.public_origin = (public_origin or "").rstrip("/")
+        # Shown on the status page to local viewers; filled in by the launcher.
+        self.links: dict[str, str] = {}
         self.channels = channels or {
             slug: Channel(slug, channel_id) for slug, channel_id in CHANNELS.items()
         }
@@ -544,6 +565,83 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             self.relay.stats.add(playlists=len(data))
 
+    def _local_peer(self) -> bool:
+        """Viewer on this machine or its LAN (no upload used, so never capped).
+
+        A tunnel (Cloudflare adds `Cf-Connecting-Ip`) or any other address counts
+        as remote, so a port-forward or public IP can't bypass the cap.
+        """
+        if self.headers.get("Cf-Connecting-Ip"):
+            return False
+        try:
+            peer = ipaddress.ip_address(self.client_address[0])
+        except ValueError:
+            return False
+        if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
+            peer = peer.ipv4_mapped
+        return peer.is_loopback or peer.is_private or peer.is_link_local
+
+    def _request_origin(self) -> str:
+        """Origin the viewer used, for the few absolute links (M3U, status page)."""
+        if self.relay.public_origin:
+            return self.relay.public_origin
+        host = self.headers.get("Host", "")
+        if not HOST_HEADER_RE.fullmatch(host):
+            address, port = self.connection.getsockname()[:2]
+            host = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+        scheme = "http"
+        # Only a local proxy (cloudflared) may claim https.
+        peer = self.client_address[0]
+        if peer in ("127.0.0.1", "::1") and (
+            self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        ):
+            scheme = "https"
+        return f"{scheme}://{host}"
+
+    def _playlist_m3u(self, head: bool) -> None:
+        origin = self._request_origin()
+        lines = ["#EXTM3U"]
+        for slug, channel_id in CHANNELS.items():
+            name = CHANNEL_NAMES.get(slug, slug)
+            lines.append(
+                f'#EXTINF:-1 tvg-id="{channel_id}" tvg-name="{name}" '
+                f'tvg-logo="{TVP_LOGO}" group-title="Polska",{name}'
+            )
+            lines.append(f"{origin}/{slug}.m3u8")
+        self._text(200, "\n".join(lines) + "\n", head, "audio/x-mpegurl")
+
+    def _status_page(self, head: bool) -> None:
+        origin = self._request_origin()
+        esc = html.escape
+        rows = "".join(
+            f'<li><a href="{esc(origin)}/{slug}.m3u8">{esc(name)}</a></li>'
+            for slug, name in CHANNEL_NAMES.items()
+            if slug in CHANNELS
+        )
+        links = ""
+        if self._local_peer():
+            # LAN address and public link stay hidden from tunnel visitors.
+            links = "".join(
+                f"<p>{esc(label)}: <code>{esc(url)}/playlist.m3u</code></p>"
+                for label, url in sorted(self.relay.links.items())
+            )
+        page = f"""<!doctype html>
+<html lang="pl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TVPI</title>
+<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;
+padding:0 1rem}}code{{background:#8882;padding:.1rem .3rem;border-radius:.2rem;
+word-break:break-all}}</style></head><body>
+<h1>TVPI</h1>
+<p>Playlista z wszystkimi kanałami / all channels:
+<code>{esc(origin)}/playlist.m3u</code></p>
+{links}
+<p>Otwórz w VLC, Kodi lub aplikacji IPTV. / Open in VLC, Kodi or an IPTV app.</p>
+<ul>{rows}</ul>
+</body></html>
+"""
+        self._text(200, page, head, "text/html")
+
     def _serve(self, head: bool) -> None:
         self._drop_request_body()
         relay = self.relay
@@ -551,6 +649,12 @@ class RelayHandler(BaseHTTPRequestHandler):
         path_only = raw.split("?", 1)[0]
         if path_only == "/healthz":
             self._text(200, "ok\n", head)
+            return
+        if path_only == "/playlist.m3u":
+            self._playlist_m3u(head)
+            return
+        if path_only == "/":
+            self._status_page(head)
             return
 
         match = MASTER_PATH_RE.match(path_only)
@@ -749,12 +853,14 @@ class RelayHandler(BaseHTTPRequestHandler):
         copied = 0
         stats = self.relay.stats
         limiter = self.relay.limiter
+        capped = not self._local_peer()  # home viewers use no upload
         stats.transfer(+1)
         try:
             while chunk := res.read(CHUNK_BYTES):
                 for start in range(0, len(chunk), limiter.piece):
                     piece = chunk[start:start + limiter.piece]
-                    limiter.take(len(piece))
+                    if capped:
+                        limiter.take(len(piece))
                     # No refund on a failed write: sendall may have sent part of it.
                     self.wfile.write(piece)
                     copied += len(piece)
@@ -783,22 +889,26 @@ class RelayServer(ThreadingHTTPServer):
         super().server_bind()
 
 
-def main() -> int:
-    host = os.environ.get("TVPI_RELAY_HOST", "127.0.0.1")
-    port = int(os.environ.get("TVPI_RELAY_PORT", "8787"))
-    origin = os.environ.get("TVPI_RELAY_PUBLIC_ORIGIN", f"http://127.0.0.1:{port}")
-    max_streams = int(os.environ.get("TVPI_RELAY_MAX_STREAMS", "24"))
-    max_mbps = float(os.environ.get("TVPI_RELAY_MAX_MBPS", "0"))
-    max_variant_kbps = int(os.environ.get("TVPI_RELAY_MAX_VARIANT_KBPS", "0"))
+def start_relay(
+    host: str,
+    port: int,
+    public_origin: str | None,
+    max_streams: int = 24,
+    max_mbps: float = 0,
+    max_variant_kbps: int = 0,
+) -> tuple[Relay, RelayServer]:
+    """Bind the server and start warm-up + stats threads; caller serves it.
 
+    Raises OSError when the port is taken (the bind is exclusive on Windows).
+    """
     relay = Relay(
-        origin,
+        public_origin,
         max_streams,
         max_mbps=max_mbps,
         max_variant_kbps=max_variant_kbps,
     )
-    RelayHandler.relay = relay
-    server = RelayServer((host, port), RelayHandler)
+    handler = type("BoundRelayHandler", (RelayHandler,), {"relay": relay})
+    server = RelayServer((host, port), handler)
 
     def warm_up() -> None:
         # Resolve every channel up front: the Worker's per-channel probe has only a
@@ -821,11 +931,24 @@ def main() -> int:
 
     threading.Thread(target=warm_up, daemon=True).start()
     threading.Thread(target=report, daemon=True).start()
+    return relay, server
+
+
+def main() -> int:
+    host = os.environ.get("TVPI_RELAY_HOST", "127.0.0.1")
+    port = int(os.environ.get("TVPI_RELAY_PORT", "8787"))
+    origin = os.environ.get("TVPI_RELAY_PUBLIC_ORIGIN") or None
+    max_streams = int(os.environ.get("TVPI_RELAY_MAX_STREAMS", "24"))
+    max_mbps = float(os.environ.get("TVPI_RELAY_MAX_MBPS", "0"))
+    max_variant_kbps = int(os.environ.get("TVPI_RELAY_MAX_VARIANT_KBPS", "0"))
+    _, server = start_relay(
+        host, port, origin, max_streams, max_mbps, max_variant_kbps
+    )
     cap = f"{max_mbps:g} Mb/s" if max_mbps > 0 else "uncapped"
     ceiling = f", variants <= {max_variant_kbps} kb/s" if max_variant_kbps else ""
     print(
-        f"relay on {host}:{port}, public {origin}, max {max_streams} streams, "
-        f"egress {cap}{ceiling}",
+        f"relay on {host}:{port}, public {origin or '(root-relative)'}, "
+        f"max {max_streams} streams, remote egress {cap}{ceiling}",
         file=sys.stderr,
     )
     try:
