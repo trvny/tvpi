@@ -7,44 +7,49 @@
 
 ---
 
-> ## ⚠️ Bieżący stan: obejście z domowym łączem potwierdzone
+> ## ⚠️ Bieżący stan: self-hosted, tylko do użytku własnego
 >
-> TVP nadal zwraca `GEOIP_FILTER_FAILED` (403) dla infrastruktury spoza Polski,
-> więc GitHub Actions i Cloudflare nie mogą samodzielnie odświeżać większości kanałów.
+> **Publiczne adresy Workera poniżej nie są usługą dla innych osób.** Jak dotąd
+> streamy działały wyłącznie z tego samego łącza, na którym działa pusher.
+> Otwarte z innej sieci nie grają.
 >
-> Mechanizm wysyłania danych z polskiego łącza domowego jest wdrożony i został
-> przetestowany od początku do końca. `scripts/residential_push.py` odświeżył
-> **9/9** kanałów, wysłał zweryfikowane i znormalizowane manifesty HLS do Workera,
-> a wszystkie dziewięć stabilnych adresów `.m3u8` Workera działało bezpośrednio
-> po odświeżeniu.
+> - TVP zwraca `GEOIP_FILTER_FAILED` (403) dla infrastruktury spoza Polski, więc
+>   GitHub Actions i Cloudflare nie mogą same pobrać tokenów. Komputer na
+>   polskim łączu domowym uruchamia `scripts/residential_push.py` i wysyła
+>   świeże manifesty HLS do Workera.
+> - Podpisane adresy TVP z tych manifestów działały tylko z IP pushera. Żądanie
+>   z zablokowanego IP (Cloudflare) unieważniło też bieżący token dla IP
+>   pushera, aż do następnego wysłania. Adres własnego Workera trzymaj dla
+>   siebie: cudze próby mogą zepsuć odtwarzanie także Tobie.
+> - Przeglądarki nie odtworzą streamów: CDN TVP dopuszcza tylko origin
+>   `https://vod.tvp.pl` (CORS). Potrzebny jest natywny odtwarzacz (VLC, MPC-HC,
+>   aplikacje oparte na ExoPlayerze).
+> - Streamy opiekuna działają tylko wtedy, gdy jego laptop uruchamia pusher.
 >
-> Potwierdza to, że **metoda działa**, ale TVPI nie jest jeszcze gwarantowaną
-> usługą 24/7. Komputer korzystający z polskiego domowego IP musi uruchamiać
-> pusher mniej więcej co 10 minut, a obecny opiekun projektu nie może utrzymywać
-> takiej maszyny online przez całą dobę. Trzeba więc liczyć się z chwilowymi
-> przerwami i nieaktualnymi adresami awaryjnymi.
->
-> Nadal poszukiwany jest trwały runner albo hosting na polskim łączu domowym.
-> Szczegóły w [issue #15](https://github.com/trvny/tvpi/issues/15).
+> Żeby korzystać z TVPI, postaw własną kopię: własny Worker i własny pusher na
+> własnym polskim łączu domowym, a oglądaj z tego samego łącza. Zobacz
+> [Konfiguracja](#konfiguracja). Wspólny runner 24/7
+> ([issue #15](https://github.com/trvny/tvpi/issues/15)) pomógłby tylko widzom
+> na łączu tego runnera, chyba że przekazywałby też samo wideo.
 
 ---
 
 ## Zbiorcza playlista
 
-Kanały TVP na żywo jako gotowe do użycia playlisty M3U. Playlista Workera zawiera
-stabilne endpointy `.m3u8` dla każdego kanału. Świeży manifest jest pobierany lub
-udostępniany dopiero wtedy, gdy odtwarzacz otworzy konkretny kanał.
+Kanały TVP jako playlisty M3U. Playlista Workera zawiera stabilne endpointy
+`.m3u8` dla każdego kanału; każdy udostępnia ostatnio wysłany manifest, gdy
+odtwarzacz otworzy kanał. To endpointy opiekuna projektu: przed dodaniem ich do
+odtwarzacza przeczytaj stan powyżej.
 
-| Źródło | Bazowy URL | Odświeżanie | Najlepsze zastosowanie |
-|--------|------------|-------------|------------------------|
-| **Cloudflare Worker** [`playlist.m3u`](https://tvpi.travny.workers.dev/playlist.m3u) | `https://tvpi.travny.workers.dev` | osobno dla kanału, przy otwarciu | stabilna playlista do zapisania |
-| **GitHub Raw** [`playlist.m3u`](https://raw.githubusercontent.com/trvny/tvpi/main/streams/playlist.m3u) | `https://raw.githubusercontent.com/trvny/tvpi/main/streams/` | co 15 min przez Actions | awaryjnie, bez Workera |
+| Źródło | Bazowy URL | Odświeżanie | Stan |
+|--------|------------|-------------|------|
+| **Cloudflare Worker** [`playlist.m3u`](https://tvpi.travny.workers.dev/playlist.m3u) | `https://tvpi.travny.workers.dev` | przy każdym wysłaniu z łącza domowego | działa, gdy działa pusher |
+| **GitHub Raw** [`playlist.m3u`](https://raw.githubusercontent.com/trvny/tvpi/main/streams/playlist.m3u) | `https://raw.githubusercontent.com/trvny/tvpi/main/streams/` | brak (harmonogram Actions wyłączony) | nieaktualny snapshot |
 
-> Skąd dwie wersje? TVP podpisuje każdy adres HLS krótkotrwałym tokenem
-> (~15–30 min). Playlista Workera wskazuje stabilne adresy TVPI `.m3u8`, więc
-> otwarcie kanału może pobrać aktualny wysłany manifest albo uzyskać świeży token.
-> Surowy plik z repozytorium jest statycznym snapshotem odświeżanym według
-> harmonogramu, dlatego token może wygasnąć przed kolejnym przebiegiem.
+> TVP podpisuje każdy adres HLS krótkotrwałym tokenem. Endpointy Workera są
+> stałe, a pusher podmienia stojący za nimi manifest. Surowe pliki zapisywał
+> `generate.py` w GitHub Actions; TVP blokuje te runnery, więc harmonogram w
+> `refresh.yml` jest wyłączony, a pliki nie są już odświeżane.
 
 ## Kanały
 
@@ -60,70 +65,82 @@ udostępniany dopiero wtedy, gdy odtwarzacz otworzy konkretny kanał.
 | <img src="https://www.google.com/s2/favicons?domain=historia.tvp.pl&sz=64" width="32" height="32"> | **TVP Historia** | [m3u8](https://tvpi.travny.workers.dev/tvphistoria.m3u8) | [m3u](https://raw.githubusercontent.com/trvny/tvpi/main/streams/tvphistoria.m3u) | [![status](https://img.shields.io/website?url=https%3A%2F%2Ftvpi.travny.workers.dev%2Ftvphistoria.m3u&up_message=online&down_message=offline&label=&logo=cloudflareworkers&logoColor=white)](https://tvpi.travny.workers.dev/tvphistoria.m3u) |
 | <img src="https://www.google.com/s2/favicons?domain=tvp.pl&sz=64" width="25" height="25"> | **TVP Muzyka i Koncerty** | [m3u8](https://tvpi.travny.workers.dev/tvpmuzyka.m3u8) | [m3u](https://raw.githubusercontent.com/trvny/tvpi/main/streams/tvpmuzyka.m3u) | [![status](https://img.shields.io/website?url=https%3A%2F%2Ftvpi.travny.workers.dev%2Ftvpmuzyka.m3u&up_message=online&down_message=offline&label=&logo=cloudflareworkers&logoColor=white)](https://tvpi.travny.workers.dev/tvpmuzyka.m3u) |
 
-Badge **Stan** odpytuje endpoint Workera na żywo, dlatego pokazuje, czy usługa
-aktualnie odpowiada dla danego kanału.
+Badge **Stan** odpytuje endpoint Workera na żywo. „Online” znaczy, że Worker
+odpowiada, a nie że stream u Ciebie zagra.
 
-Linki Workera są endpointami `.m3u8`: wykonują **przekierowanie 302 do świeżo
-podpisanego manifestu HLS**. To stabilne adresy, które można zapisać bezpośrednio
-we własnej playliście. Każde odtworzenie rozwiązuje świeży token. Zwykłe playlisty
-`.m3u` dla pojedynczych kanałów nadal istnieją pod tymi samymi ścieżkami dla
-odtwarzaczy preferujących playlistę zagnieżdżoną.
-
-> **Wskazówka:** [kopia w CDN jsDelivr](https://www.jsdelivr.com/github) bywa
-> bardziej niezawodna niż raw.githubusercontent.com:
-> ```
-> https://cdn.jsdelivr.net/gh/trvny/tvpi@main/streams/playlist.m3u
-> ```
-> jsDelivr agresywnie buforuje pliki, co działa przeciwko krótkotrwałym tokenom.
-> Przy nieaktualnych streamach lepiej użyć surowego URL-a albo Workera.
+Linki Workera są endpointami `.m3u8`. Jeśli manifest został wysłany w ciągu
+ostatnich 15 minut, Worker udostępnia go bezpośrednio (`X-Source: push-manifest`);
+w przeciwnym razie robi **przekierowanie 302** do ostatniego zapisanego
+podpisanego adresu, który mógł już wygasnąć. Zwykłe playlisty `.m3u` dla
+pojedynczych kanałów nadal istnieją pod tymi samymi ścieżkami dla odtwarzaczy
+preferujących playlistę zagnieżdżoną.
 
 ## Jak to działa
 
 [![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=fff&style=flat)](https://www.python.org/)  
-Ścieżka oparta na plikach Raw:
-1. **GitHub Actions** uruchamia `generate.py` co 15 minut według harmonogramu.
-2. Skrypt pobiera z API TVP świeże, podpisane adresy HLS.
-3. Przy chwilowym błędzie zachowuje ostatni działający URL kanału zamiast
-   nadpisywać go placeholderem, a następnie zapisuje i zatwierdza `streams/*.m3u`.
-4. Odtwarzacz pobiera surowy plik.
+Ścieżka przez łącze domowe (jedyna, która obecnie działa):
+1. Komputer na polskim łączu domowym uruchamia `scripts/residential_push.py`
+   według harmonogramu, mniej więcej co 12 minut.
+2. Skrypt pobiera z API TVP świeże, podpisane adresy HLS, sprawdza, czy ładuje
+   się segment wideo, normalizuje manifesty i wysyła je `POST` na `/push/<slug>`
+   Workera (uwierzytelnienie przez `PUSH_TOKEN`).
+3. Worker zapisuje je (last-known-good w D1 + kopia w R2).
+4. Odtwarzacz na tym samym łączu co pusher otwiera endpoint `.m3u8` Workera i
+   dostaje najnowszy manifest.
 
 ```
-GitHub Actions (co 15 min)
+Pusher na polskim IP domowym (co ~12 min)
         │
         ▼
-   API vod.tvp.pl  ──►  podpisany URL HLS  (TTL ~15–30 min)
+   API vod.tvp.pl  ──►  podpisane URL-e HLS (krótkie, w praktyce związane z IP)
         │
         ▼
-   streams/*.m3u commitowane do repo
+   POST /push/<slug>  ──►  Worker (D1 + R2)
         │
         ▼
-  raw.githubusercontent.com/…/streams/playlist.m3u
+   https://<twój-worker>/<slug>.m3u8
         │
         ▼
-   Twój odtwarzacz IPTV 🎬
+   Twój odtwarzacz IPTV 🎬 (to samo łącze co pusher)
 ```
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=fff&style=flat-square)](https://www.typescriptlang.org/)   
 Zbiorcza playlista Workera pomija rozwiązywanie tokenów. Zawiera stabilne
 endpointy kanałów, a każdy z nich udostępnia aktualnie wysłany manifest albo
-uruchamia zwykłą ścieżkę cache/live/fallback dopiero przy otwarciu kanału.
+uruchamia ścieżkę cache/fallback dopiero przy otwarciu kanału.
+
+Pierwotna ścieżka przez pliki Raw (`generate.py` w GitHub Actions commitujący
+`streams/*.m3u`) zostaje w repozytorium, ale nie działa już według harmonogramu:
+TVP blokuje runnery GitHuba.
 
 ## Konfiguracja
 
-1. Zrób fork albo wypchnij repozytorium na własne konto GitHub.
-2. Actions uruchamiają się automatycznie, bez sekretów i dodatkowej konfiguracji.
-3. Po pierwszym przebiegu, najpóźniej po około 15 minutach, dodaj surowy URL do
-   odtwarzacza albo wdróż Workera z katalogu `worker/` poleceniem
-   `wrangler deploy` i użyj adresu Workera.
+Potrzebne jest konto Cloudflare i komputer na **polskim łączu domowym**, włączony
+zawsze wtedy, gdy chcesz oglądać.
+
+1. Zrób fork repozytorium.
+2. Utwórz własną bazę D1 i bucket R2, wpisz swoje account ID, ID bazy i nazwę
+   bucketu do `worker/wrangler.jsonc`, ustaw losowy sekret `PUSH_TOKEN` i wdróż
+   Workera (`worker/`, poleceniem `wrangler deploy`).
+3. Skieruj pusher na swojego Workera: zmień `WORKER_BASE` w
+   `scripts/residential_push.py`.
+4. Na komputerze domowym uruchamiaj pusher według harmonogramu (Harmonogram
+   zadań, cron albo timer systemd), mniej więcej co 12 minut:
+   `TVPI_PUSH_TOKEN=<twój PUSH_TOKEN> python3 scripts/residential_push.py`.
+   Instalatory w `scripts/` konfigurują runnery wolontariuszy dla Workera
+   opiekuna (gotowy pusher, poświadczenie zatwierdzane przez opiekuna); nie
+   służą do własnej kopii.
+5. Dodaj `https://<twój-worker>/playlist.m3u` do natywnego odtwarzacza na tym
+   samym łączu.
 
 ## Uwagi
 
 - Logotypy w tabeli są faviconami stron kanałów pobieranymi podczas renderowania.
   Badge **Stan** odpytuje Workera przez shields.io i może odświeżać się z
   opóźnieniem z powodu cache.
-- Token TVP działa około 15–30 minut. Odświeżanie co 15 minut zwykle utrzymuje
-  surowe pliki przy życiu, ale GitHub może opóźniać zadania z harmonogramu.
-  Tylko ścieżka przez Workera jest całkowicie odporna na wygaśnięcie tokenu.
+- Tokeny TVP są krótkotrwałe. Worker uznaje wysłany manifest za świeży przez
+  15 minut, więc pusher musi działać cały czas; gdy przestanie, kanały w tym
+  czasie stracą aktualność.
 - Gdy `generate.py` nie może uzyskać świeżego URL-a i nie ma zapisanej działającej
   wersji kanału, tworzy placeholder, aby reszta playlisty nadal mogła się zbudować.
 

@@ -7,28 +7,29 @@
 
 ---
 
-> ## ⚠️ 当前状态：住宅网络推送方案已验证
+> ## ⚠️ 当前状态：自托管，仅供个人使用
 >
-> TVP 对非波兰基础设施仍返回 `GEOIP_FILTER_FAILED`（403），因此 GitHub Actions 和 Cloudflare 无法独立刷新大多数频道。
+> **下面的公共 Worker 地址不是面向他人的服务。** 到目前为止，只有在运行推送器的同一网络连接上才能播放；从其他网络打开会失败。
 >
-> 住宅网络推送路径已经实现，并在波兰家庭网络上完成端到端测试。`scripts/residential_push.py` 成功刷新 **9/9** 个频道，将校验并标准化后的 HLS manifest 推送到 Worker；刷新后，九个稳定的 Worker `.m3u8` 地址均可正常播放。
+> - TVP 对非波兰基础设施返回 `GEOIP_FILTER_FAILED`（403），因此 GitHub Actions 和 Cloudflare 无法自行获取 token。由一台使用波兰家庭网络的设备运行 `scripts/residential_push.py`，把新的 HLS manifest 推送到 Worker。
+> - 这些 manifest 中的 TVP 签名 URL 只在推送器的 IP 上播放成功过。来自被封锁 IP（Cloudflare）的请求还会让当前 token 在推送器 IP 上也失效，直到下一次推送。请把自己的 Worker 地址当作私密地址：他人访问可能会破坏你自己的播放。
+> - 浏览器无法播放：TVP CDN 的 CORS 只允许 `https://vod.tvp.pl` 来源。请使用原生播放器（VLC、MPC-HC、基于 ExoPlayer 的应用）。
+> - 维护者的直播只有在维护者的笔记本运行推送器时才可用。
 >
-> 这证明**方案本身有效**，但 TVPI 目前仍不能保证 24/7 可用。需要一台使用波兰住宅 IP 的设备大约每 10 分钟运行一次推送器，而当前维护者无法让该设备全天在线，因此偶发中断或旧缓存回退属于预期情况。
->
-> 仍在寻找可长期运行的波兰住宅 runner / 主机。见 [issue #15](https://github.com/trvny/tvpi/issues/15)。
+> 想使用 TVPI，请运行自己的副本：自己的 Worker，加上在自己波兰家庭网络上运行的推送器，并在同一网络连接上观看。见[设置](#设置)。共享的 24/7 runner（[issue #15](https://github.com/trvny/tvpi/issues/15)）只能帮助该 runner 所在网络上的观众，除非它同时转发视频。
 
 ---
 
 ## 合并播放列表
 
-TVP 直播频道以可直接使用的 M3U 播放列表提供。Worker 播放列表包含稳定的逐频道 `.m3u8` 端点；只有播放器真正打开某个频道时，该频道才会解析或返回最新 manifest。
+TVP 频道以 M3U 播放列表提供。Worker 播放列表包含稳定的逐频道 `.m3u8` 端点；播放器打开频道时，端点返回最近推送的 manifest。这些是维护者自己的端点：在添加到播放器之前，请先阅读上面的状态说明。
 
-| 来源 | URL 基址 | 刷新方式 | 适合场景 |
-|--------|----------|---------|----------|
-| **Cloudflare Worker** [`playlist.m3u`](https://tvpi.travny.workers.dev/playlist.m3u) | `https://tvpi.travny.workers.dev` | 打开频道时逐频道刷新 | 可长期保存的稳定播放列表 |
-| **GitHub Raw** [`playlist.m3u`](https://raw.githubusercontent.com/trvny/tvpi/main/streams/playlist.m3u) | `https://raw.githubusercontent.com/trvny/tvpi/main/streams/` | Actions 每 15 分钟刷新 | 无 Worker / 离线回退 |
+| 来源 | URL 基址 | 刷新方式 | 状态 |
+|--------|----------|---------|------|
+| **Cloudflare Worker** [`playlist.m3u`](https://tvpi.travny.workers.dev/playlist.m3u) | `https://tvpi.travny.workers.dev` | 每次家庭网络推送 | 推送器运行时可用 |
+| **GitHub Raw** [`playlist.m3u`](https://raw.githubusercontent.com/trvny/tvpi/main/streams/playlist.m3u) | `https://raw.githubusercontent.com/trvny/tvpi/main/streams/` | 无（Actions 计划任务已停用） | 过期快照 |
 
-> 为什么有两个？TVP 为每个 HLS URL 签发寿命较短（约 15–30 分钟）的 token。Worker 播放列表指向稳定的 TVPI `.m3u8` URL，因此打开频道时可获得当前已推送 manifest 或解析新 token。GitHub Raw 文件只是定时刷新的静态快照，token 可能在下次刷新前过期。
+> TVP 为每个 HLS URL 签发短期 token。Worker 端点保持不变，推送器负责替换其背后的 manifest。Raw 文件原由 GitHub Actions 中的 `generate.py` 写入；TVP 封锁了这些 runner，因此 `refresh.yml` 中的计划任务已停用，文件不再刷新。
 
 ## 频道
 
@@ -44,54 +45,54 @@ TVP 直播频道以可直接使用的 M3U 播放列表提供。Worker 播放列�
 | <img src="https://www.google.com/s2/favicons?domain=historia.tvp.pl&sz=64" width="32" height="32"> | **TVP Historia** | [m3u8](https://tvpi.travny.workers.dev/tvphistoria.m3u8) | [m3u](https://raw.githubusercontent.com/trvny/tvpi/main/streams/tvphistoria.m3u) | [![status](https://img.shields.io/website?url=https%3A%2F%2Ftvpi.travny.workers.dev%2Ftvphistoria.m3u&up_message=online&down_message=offline&label=&logo=cloudflareworkers&logoColor=white)](https://tvpi.travny.workers.dev/tvphistoria.m3u) |
 | <img src="https://www.google.com/s2/favicons?domain=tvp.pl&sz=64" width="25" height="25"> | **TVP Muzyka i Koncerty** | [m3u8](https://tvpi.travny.workers.dev/tvpmuzyka.m3u8) | [m3u](https://raw.githubusercontent.com/trvny/tvpi/main/streams/tvpmuzyka.m3u) | [![status](https://img.shields.io/website?url=https%3A%2F%2Ftvpi.travny.workers.dev%2Ftvpmuzyka.m3u&up_message=online&down_message=offline&label=&logo=cloudflareworkers&logoColor=white)](https://tvpi.travny.workers.dev/tvpmuzyka.m3u) |
 
-**状态** badge 会实时请求对应 Worker 端点，因此反映的是该频道当前是否有响应。
+**状态** badge 会实时请求对应 Worker 端点。“online” 只表示 Worker 有响应，不表示你那里能播放。
 
-Worker 链接本身就是 `.m3u8` 端点，会 **302 重定向到带有最新 token 的 HLS manifest**。URL 本身稳定可保存，可直接放进自己的播放列表。对于偏好嵌套播放列表的播放器，同路径仍提供普通 `.m3u` 文件。
-
-> **提示：** [jsDelivr CDN 镜像](https://www.jsdelivr.com/github) 有时比 raw.githubusercontent.com 更稳定：
-> ```
-> https://cdn.jsdelivr.net/gh/trvny/tvpi@main/streams/playlist.m3u
-> ```
-> 但 jsDelivr 缓存较激进，而 token 寿命很短。如果遇到旧流，优先使用 Raw URL 或 Worker。
+Worker 链接是 `.m3u8` 端点。如果最近 15 分钟内有推送的 manifest，Worker 会直接返回它（`X-Source: push-manifest`）；否则会 **302 重定向**到最后缓存的签名 URL，该 URL 可能已经过期。对于偏好嵌套播放列表的播放器，同路径仍提供普通 `.m3u` 文件。
 
 ## 工作原理
 
 [![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=fff&style=flat)](https://www.python.org/)  
-Raw 文件路径：
-1. **GitHub Actions** 每 15 分钟运行一次 `generate.py`。
-2. 脚本调用 TVP API 获取新的签名 HLS token URL。
-3. 若发生临时故障，会复用该频道最后一次可用 URL，而不是用占位符覆盖；随后写入并提交 `streams/*.m3u`。
-4. 播放器读取 Raw 文件。
+家庭网络推送路径（目前唯一可用的路径）：
+1. 一台使用波兰家庭网络的设备按计划运行 `scripts/residential_push.py`，约每 12 分钟一次。
+2. 脚本从 TVP API 获取新的签名 HLS URL，检查媒体分片能否加载，标准化 manifest，并 `POST` 到 Worker 的 `/push/<slug>`（使用 `PUSH_TOKEN` 认证）。
+3. Worker 保存它们（D1 last-known-good + R2 镜像）。
+4. 与推送器在同一网络上的播放器打开 Worker 的 `.m3u8` 端点，获得最新 manifest。
 
 ```
-GitHub Actions（每 15 分钟）
+波兰家庭 IP 上的推送器（约每 12 分钟）
         │
         ▼
-   vod.tvp.pl API  ──►  签名 HLS token URL（TTL ~15–30 分钟）
+   vod.tvp.pl API  ──►  签名 HLS URL（短期，实际与 IP 绑定）
         │
         ▼
-   streams/*.m3u 提交到仓库
+   POST /push/<slug>  ──►  Worker（D1 + R2）
         │
         ▼
-  raw.githubusercontent.com/…/streams/playlist.m3u
+   https://<你的-worker>/<slug>.m3u8
         │
         ▼
-   IPTV 播放器 🎬
+   IPTV 播放器 🎬（与推送器同一网络）
 ```
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=fff&style=flat-square)](https://www.typescriptlang.org/)  
-Worker 的合并播放列表不会提前解析 token，而是列出稳定频道端点。频道被打开时，端点才会返回当前推送的 manifest，或执行正常的缓存/在线/回退解析。
+Worker 的合并播放列表不会提前解析 token，而是列出稳定频道端点。频道被打开时，端点才会返回当前推送的 manifest，或执行缓存/回退解析。
+
+最初的 Raw 文件路径（GitHub Actions 中的 `generate.py` 提交 `streams/*.m3u`）仍保留在仓库中，但不再按计划运行：TVP 封锁了 GitHub 的 runner。
 
 ## 设置
 
-1. Fork 本仓库，或推送到自己的 GitHub 账号。
-2. Actions 会自动运行，不需要 secrets 或额外配置。
-3. 第一次运行后（最多约 15 分钟），把 Raw URL 加入播放器；也可以部署 `worker/`（`wrangler deploy`）并使用 Worker URL。
+需要一个 Cloudflare 账号，以及一台使用**波兰家庭网络**、在你观看时保持开机的设备。
+
+1. Fork 本仓库。
+2. 创建自己的 D1 数据库和 R2 bucket，把你的 account ID、数据库 ID 和 bucket 名称写入 `worker/wrangler.jsonc`，设置随机的 `PUSH_TOKEN` secret，然后部署 Worker（`worker/`，使用 `wrangler deploy`）。
+3. 让推送器指向你的 Worker：修改 `scripts/residential_push.py` 中的 `WORKER_BASE`。
+4. 在家里的设备上按计划运行推送器（任务计划程序、cron 或 systemd timer），约每 12 分钟一次：`TVPI_PUSH_TOKEN=<你的 PUSH_TOKEN> python3 scripts/residential_push.py`。`scripts/` 中的安装脚本用于为维护者的 Worker 配置志愿者 runner（预构建推送器、需维护者批准的凭据），不适用于自托管副本。
+5. 在同一网络上的原生播放器中添加 `https://<你的-worker>/playlist.m3u`。
 
 ## 备注
 
 - 表格中的 logo 是渲染时从频道网站 favicon 获取；**状态** badge 通过 shields.io 实时请求 Worker，可能因 badge 缓存稍有延迟。
-- TVP token TTL 约为 15–30 分钟。15 分钟刷新通常能让 Raw 文件保持有效，但 GitHub 在高负载时可能延迟计划任务；Worker 路径不会受静态 token 过期影响。
+- TVP token 寿命很短。Worker 认为推送的 manifest 在 15 分钟内有效，因此推送器必须持续运行；一旦停止，频道会在这段时间内失效。
 - 如果 `generate.py` 无法获取新 URL，而且某频道也没有缓存，会写入占位 stub，从而让其余播放列表仍能正常生成。
 
 ## [许可证](LICENSE)
