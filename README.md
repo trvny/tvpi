@@ -129,7 +129,9 @@ is on whenever you want to watch.
 1. Fork this repo.
 2. Create your own D1 database and R2 bucket, and put your account ID, the
    database name and ID, and the bucket name into `worker/wrangler.jsonc`.
-   Then, from `worker/` (Wrangler is a local dev dependency):
+   Set `WORKER_ORIGIN` in `worker/src/entry.ts` to your Worker URL (the
+   `/api/channels` catalog and discovery pages use it). Then, from `worker/`
+   (Wrangler is a local dev dependency; needs Node.js 22.12 or newer):
 
    ```sh
    npm ci
@@ -149,7 +151,8 @@ is on whenever you want to watch.
    under systemd), not on the command line where shell history keeps it. Then
    run `python3 scripts/residential_push.py` on a timer (Task Scheduler, cron
    or a systemd timer), about every 12 minutes, one run at a time. Needs
-   Python 3.10 or newer.
+   Python 3.10 or newer (on Windows the command is usually `py -3` instead of
+   `python3`).
    The installers in `scripts/` set up volunteer runners for the maintainer's
    Worker (prebuilt pusher, maintainer-approved credential); they don't target
    a self-hosted copy.

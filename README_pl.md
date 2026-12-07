@@ -127,8 +127,10 @@ zawsze wtedy, gdy chcesz oglądać.
 
 1. Zrób fork repozytorium.
 2. Utwórz własną bazę D1 i bucket R2, wpisz swoje account ID, nazwę i ID bazy
-   oraz nazwę bucketu do `worker/wrangler.jsonc`. Potem w katalogu `worker/`
-   (Wrangler jest lokalną zależnością deweloperską):
+   oraz nazwę bucketu do `worker/wrangler.jsonc`. Ustaw `WORKER_ORIGIN` w
+   `worker/src/entry.ts` na adres swojego Workera (korzystają z niego katalog
+   `/api/channels` i strony opisowe). Potem w katalogu `worker/` (Wrangler jest
+   lokalną zależnością deweloperską; wymaga Node.js 22.12 lub nowszego):
 
    ```sh
    npm ci
@@ -148,7 +150,8 @@ zawsze wtedy, gdy chcesz oglądać.
    linii poleceń, którą zapamiętuje historia powłoki. Potem uruchamiaj
    `python3 scripts/residential_push.py` według harmonogramu (Harmonogram
    zadań, cron albo timer systemd), mniej więcej co 12 minut, jeden przebieg
-   naraz. Wymaga Pythona 3.10 lub nowszego.
+   naraz. Wymaga Pythona 3.10 lub nowszego (w Windows polecenie to zwykle
+   `py -3` zamiast `python3`).
    Instalatory w `scripts/` konfigurują runnery wolontariuszy dla Workera
    opiekuna (gotowy pusher, poświadczenie zatwierdzane przez opiekuna); nie
    służą do własnej kopii.
