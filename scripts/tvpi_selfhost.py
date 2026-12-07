@@ -23,6 +23,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
+from typing import Any
 
 from residential_relay import Relay, start_relay
 
@@ -65,7 +66,7 @@ def app_dir() -> Path:
 def find_cloudflared(explicit: str | None) -> str | None:
     if explicit:
         return explicit
-    name = "cloudflared.exe" if os.name == "nt" else "cloudflared"
+    name = "cloudflared.exe" if sys.platform == "win32" else "cloudflared"
     bundled = app_dir() / name
     if bundled.is_file():
         return str(bundled)
@@ -84,13 +85,14 @@ def lan_address() -> str | None:
 
 def lower_priority() -> None:
     """Keep the PC responsive: TV yields to whatever else runs here."""
+    # sys.platform checks (not os.name) so type checkers skip the other OS's APIs.
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             kernel32 = ctypes.WinDLL("kernel32")
             below_normal = 0x4000
             kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal)
         else:
-            getattr(os, "nice")(5)  # POSIX; getattr keeps Windows type checks quiet
+            os.nice(5)
     except (OSError, AttributeError):
         pass
 
@@ -100,7 +102,8 @@ class KillOnCloseJob:
 
     def __init__(self) -> None:
         self.handle = None
-        if os.name != "nt":
+        self._kernel32: Any = None
+        if sys.platform != "win32":
             return
         from ctypes import wintypes
 
@@ -146,11 +149,14 @@ class KillOnCloseJob:
             self._kernel32 = kernel32
 
     def adopt(self, process: subprocess.Popen) -> None:
-        if self.handle is None:
+        if sys.platform != "win32" or self.handle is None:
             return
         from ctypes import wintypes
 
-        process_handle = int(getattr(process, "_handle"))
+        process_handle = getattr(process, "_handle", None)  # CPython internal
+        if process_handle is None:
+            return
+        process_handle = int(process_handle)
         self._kernel32.AssignProcessToJobObject(
             wintypes.HANDLE(self.handle), wintypes.HANDLE(process_handle)
         )
@@ -165,7 +171,7 @@ def exit_with_bootloader(on_exit) -> None:
     if not getattr(sys, "frozen", False):
         return
     parent = os.getppid()
-    if os.name == "nt":
+    if sys.platform == "win32":
         kernel32 = ctypes.WinDLL("kernel32")
         synchronize, infinite = 0x00100000, 0xFFFFFFFF
         handle = kernel32.OpenProcess(synchronize, False, parent)
@@ -221,7 +227,7 @@ class Tunnel:
 
     def _run_once(self) -> None:
         kwargs: dict = {}
-        if os.name == "nt":
+        if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         elif sys.platform.startswith("linux"):
             kwargs["preexec_fn"] = _die_with_parent
