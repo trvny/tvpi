@@ -144,7 +144,7 @@ wszystkich widzów (domyślnie bez limitu); odtwarzacze schodzą wtedy na niższ
 jakość, zamiast zapychać domowe łącze. `TVPI_RELAY_MAX_VARIANT_KBPS` ukrywa
 warianty powyżej danego bitrate (domyślnie wszystkie; najniższy wariant
 zostaje zawsze, nawet ponad limitem), a `TVPI_RELAY_MAX_STREAMS` ogranicza
-równoległe przesyłanie segmentów (domyślnie 24; playlist nie liczy). Pełne
+równoległe przesyłanie segmentów (domyślnie 24; playlisty mają osobną pulę 8). Pełne
 segmenty z `/p/` (200 z `Content-Length`) idą z
 `Cache-Control: public, max-age=600`, wszystko inne z `no-store`. Reguła cache
 CDN na hoście tunelu, która pomija `.m3u8` i respektuje nagłówki z originu,

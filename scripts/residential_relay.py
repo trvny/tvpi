@@ -41,6 +41,7 @@ import http.client
 import os
 import re
 import gzip
+import hashlib
 import secrets
 import socket
 import sys
@@ -68,6 +69,7 @@ CHUNK_BYTES = 64 * 1024
 UPSTREAM_TIMEOUT_SECONDS = 10
 DOWNSTREAM_TIMEOUT_SECONDS = 30
 SLOT_WAIT_SECONDS = 5
+PLAYLIST_SLOTS = 8
 PLAYLIST_TYPE = "application/vnd.apple.mpegurl"
 GZIP_MIN_BYTES = 1024
 SEGMENT_CACHE_CONTROL = "public, max-age=600"
@@ -103,6 +105,18 @@ def safe_relative_path(rel: str) -> bool:
     if "\\" in path:
         return False
     return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def source_tag(base: str) -> str:
+    """Short, stable id of an upstream source: its base path minus the token.
+
+    Derived from the exact base a response came from, so a segment URL's CDN
+    cache key can never name a different source than the bytes behind it, and
+    it survives token rotation (only the last path component changes).
+    """
+    parts = urllib.parse.urlsplit(base)
+    source = parts.netloc + parts.path.rstrip("/").rsplit("/", 1)[0]
+    return hashlib.sha256(source.encode()).hexdigest()[:8]
 
 
 def directory_of(url: str) -> str:
@@ -255,13 +269,6 @@ class EgressLimiter:
         self._updated = time.monotonic()
         self._lock = threading.Lock()
 
-    def refund(self, size: int) -> None:
-        """Return a reservation that was never sent (viewer went away)."""
-        if self.rate <= 0:
-            return
-        with self._lock:
-            self._tokens = min(self.capacity, self._tokens + size)
-
     def take(self, size: int) -> None:
         if self.rate <= 0:
             return
@@ -376,6 +383,9 @@ class Relay:
             slug: Channel(slug, channel_id) for slug, channel_id in CHANNELS.items()
         }
         self.slots = threading.BoundedSemaphore(max_streams)
+        # Playlists get their own small pool: never starved by throttled segments,
+        # still bounded against floods of arbitrary `.m3u8` paths.
+        self.playlist_slots = threading.BoundedSemaphore(PLAYLIST_SLOTS)
         self.limiter = EgressLimiter(max_mbps * 1_000_000 / 8)
         self.max_variant_bandwidth = max_variant_kbps * 1000
         self.stats = EgressStats()
@@ -504,7 +514,8 @@ class RelayHandler(BaseHTTPRequestHandler):
         self, status: int, text: str, head: bool, content_type: str = "text/plain"
     ) -> None:
         data = text.encode("utf-8")
-        accepts = self.headers.get("Accept-Encoding", "")
+        # The list may be split across several header lines.
+        accepts = ",".join(self.headers.get_all("Accept-Encoding") or [])
         gzipped = len(data) >= GZIP_MIN_BYTES and accepts_gzip(accepts)
         if gzipped:
             data = gzip.compress(data, compresslevel=6)
@@ -558,7 +569,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             if not current:
                 self._text(502, "channel unavailable\n", head)
                 return
-            self._proxy(channel, current[0], rel, None, head)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(raw).query)
+            requested_tag = query.get("s", [None])[0]
+            self._proxy(channel, current[0], rel, None, head, requested_tag)
             return
 
         match = ALIAS_PATH_RE.match(path_only)
@@ -583,13 +596,15 @@ class RelayHandler(BaseHTTPRequestHandler):
         rel: str | None,
         target: str | None,
         head: bool,
+        requested_tag: str | None = None,
     ) -> None:
         """Fetch `base + rel` (one token refresh on 403/410) or an alias target."""
         relay = self.relay
-        # Playlists skip the slot pool: they are small, unthrottled and needed to
-        # start or downshift, so throttled segments must never starve them.
-        is_playlist = (rel or target or "").lower().endswith(".m3u8")
-        if not is_playlist and not relay.slots.acquire(timeout=SLOT_WAIT_SECONDS):
+        # Playlists use their own pool: small, unthrottled and needed to start or
+        # downshift, so throttled segments must never starve them.
+        path = urllib.parse.urlsplit(rel or target or "").path.lower()
+        slots = relay.playlist_slots if path.endswith(".m3u8") else relay.slots
+        if not slots.acquire(timeout=SLOT_WAIT_SECONDS):
             self._text(503, "relay busy\n", head)
             return
         try:
@@ -618,19 +633,24 @@ class RelayHandler(BaseHTTPRequestHandler):
                     print(f"[{channel.slug}] upstream failed: {exc}", file=sys.stderr)
                     self._text(502, "upstream failed\n", head)
                     return
-                # Read after any retry: a refresh may have switched the source.
-                index = channel.source_index
-                cache_tag = None if index is None else str(index)
+                # From the base this response actually came from (after any retry).
+                cache_tag = source_tag(base)
                 with res:
                     self._relay_response(
-                        channel.slug, base, upstream, res, head, rel, cache_tag
+                        channel.slug,
+                        base,
+                        upstream,
+                        res,
+                        head,
+                        rel,
+                        cache_tag,
+                        requested_tag == cache_tag,
                     )
                 return
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return  # viewer went away
         finally:
-            if not is_playlist:
-                relay.slots.release()
+            slots.release()
 
     def _relay_response(
         self,
@@ -641,7 +661,9 @@ class RelayHandler(BaseHTTPRequestHandler):
         head: bool,
         rel: str | None = None,
         cache_tag: str | None = None,
+        tag_matches: bool = False,
     ) -> None:
+        """`tag_matches`: the request's `?s=` names the source that sent these bytes."""
         content_type = res.headers.get("Content-Type", "application/octet-stream")
         path = urllib.parse.urlsplit(upstream).path.lower()
         if path.endswith(".m3u8") or "mpegurl" in content_type.lower():
@@ -662,7 +684,11 @@ class RelayHandler(BaseHTTPRequestHandler):
             relative_dir = rel.rsplit("/", 1)[0] + "/" if rel and "/" in rel else ""
             text = self.relay.rewrite_playlist(
                 slug,
-                body.decode("utf-8", errors="replace"),
+                # Nested masters (master -> sub-master -> media) get the ceiling too.
+                limit_variants(
+                    body.decode("utf-8", errors="replace"),
+                    self.relay.max_variant_bandwidth,
+                ),
                 upstream,
                 base,
                 relative_dir if rel is not None else None,
@@ -681,8 +707,11 @@ class RelayHandler(BaseHTTPRequestHandler):
         # Segment paths carry no token and never change content, so a CDN may keep
         # full copies. Partial (206), alias and close-delimited responses stay
         # uncached: without a Content-Length a cut-off body would look complete.
+        # So do responses whose `?s=` tag names another source (stale playlist,
+        # source switch mid-request): the CDN key must match the bytes.
         cacheable = (
             rel is not None
+            and tag_matches
             and res.status == 200
             and bool(length_header and length_header.isdigit())
         )
@@ -704,11 +733,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                 for start in range(0, len(chunk), limiter.piece):
                     piece = chunk[start:start + limiter.piece]
                     limiter.take(len(piece))
-                    try:
-                        self.wfile.write(piece)
-                    except OSError:
-                        limiter.refund(len(piece))  # never sent: free it for others
-                        raise
+                    # No refund on a failed write: sendall may have sent part of it.
+                    self.wfile.write(piece)
                     copied += len(piece)
                     stats.add(media=len(piece))  # per write: interval logs stay true
         except (OSError, http.client.HTTPException):

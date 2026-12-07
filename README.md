@@ -143,7 +143,7 @@ no cap); players then drop to a lower quality instead of saturating the home
 line. `TVPI_RELAY_MAX_VARIANT_KBPS` hides variants above a bitrate (default:
 all; the lowest variant always stays, even above the ceiling), and
 `TVPI_RELAY_MAX_STREAMS` caps concurrent proxied segment transfers
-(default 24; playlists don't count). Complete `/p/` segments (200 with a
+(default 24; playlists use a separate pool of 8). Complete `/p/` segments (200 with a
 `Content-Length`) are sent with `Cache-Control: public, max-age=600`; all
 else is `no-store`. A CDN Cache Rule on the tunnel hostname that excludes
 `.m3u8` and respects origin cache headers then serves repeats without

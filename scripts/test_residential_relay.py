@@ -181,14 +181,6 @@ class Egress(unittest.TestCase):
         self.assertLessEqual(limiter.piece, 12_500 / 4 + 1)
         self.assertLessEqual(limiter.capacity, 12_500)
 
-    def test_refund_returns_tokens(self) -> None:
-        limiter = rr.EgressLimiter(100_000, burst_seconds=0.1)
-        limiter.take(10_000)
-        limiter.refund(10_000)
-        start = time.monotonic()
-        limiter.take(10_000)  # back within the burst: no wait
-        self.assertLess(time.monotonic() - start, 0.05)
-
     def test_accepts_gzip(self) -> None:
         self.assertTrue(rr.accepts_gzip("gzip, deflate, br"))
         self.assertTrue(rr.accepts_gzip("br;q=1.0, gzip;q=0.5"))
@@ -393,19 +385,23 @@ class Handler(RelayServerCase):
         status, _, body = self.get("/tvpinfo/p/video-2.m3u8")
         self.assertEqual(status, 200)
         # Relative to /p/, tagged with the upstream source as a CDN cache key.
-        self.assertIn(b"\nsegments/1/video-2/seg_1.m4s?s=3\n", body)
-        self.assertIn(b'URI="segments/1/video-2/init.mp4?s=3"', body)
+        tag = rr.source_tag(BASE_B).encode()
+        self.assertIn(b"\nsegments/1/video-2/seg_1.m4s?s=" + tag + b"\n", body)
+        self.assertIn(b'URI="segments/1/video-2/init.mp4?s=' + tag + b'"', body)
         self.assertEqual(
             self.opener.urls, [BASE_A + "video-2.m3u8", BASE_B + "video-2.m3u8"]
         )
 
-    def test_cache_tag_follows_a_source_switch_on_retry(self) -> None:
+    def test_cache_tag_names_the_base_that_answered(self) -> None:
         self.get("/tvpinfo.m3u8")
-        channel = self.relay.channels["tvpinfo"]
-        channel.source_index = 7  # pretend the first resolve picked another source
-        _, _, body = self.get("/tvpinfo/p/video-2.m3u8")  # 403 -> refresh -> source 3
-        self.assertIn(b"seg_1.m4s?s=3", body)
-        self.assertNotIn(b"?s=7", body)
+        _, _, body = self.get("/tvpinfo/p/video-2.m3u8")  # A: 403 -> refresh -> B
+        self.assertIn(b"seg_1.m4s?s=" + rr.source_tag(BASE_B).encode(), body)
+        self.assertNotIn(rr.source_tag(BASE_A).encode(), body)
+
+    def test_source_tag_ignores_token_only(self) -> None:
+        rotated = BASE_B.replace("TOKEN_B", "TOKEN_C")
+        self.assertEqual(rr.source_tag(BASE_B), rr.source_tag(rotated))
+        self.assertNotEqual(rr.source_tag(BASE_A), rr.source_tag(BASE_B))
 
     def test_segment_streamed(self) -> None:
         self.get("/tvpinfo.m3u8")
@@ -425,8 +421,14 @@ class Handler(RelayServerCase):
     def test_segments_cacheable_playlists_not(self) -> None:
         self.get("/tvpinfo.m3u8")
         resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
-        _, segment, _ = self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
+        segment_path = "/tvpinfo/p/segments/1/video-2/seg_1.m4s?s="
+        _, segment, _ = self.get(segment_path + rr.source_tag(BASE_B))
         self.assertEqual(segment["Cache-Control"], rr.SEGMENT_CACHE_CONTROL)
+        # Untagged or tagged for another source: served, never cached.
+        _, untagged, _ = self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
+        self.assertEqual(untagged["Cache-Control"], "no-store")
+        _, stale, _ = self.get(segment_path + rr.source_tag(BASE_A))
+        self.assertEqual(stale["Cache-Control"], "no-store")
         _, playlist, _ = self.get("/tvpinfo/p/video-2.m3u8")
         self.assertEqual(playlist["Cache-Control"], "no-store")
         _, master, _ = self.get("/tvpinfo.m3u8")
@@ -440,7 +442,8 @@ class Handler(RelayServerCase):
         body = FakeResponse(b"\x00\x01segment", "video/mp4")
         del body.headers["Content-Length"]
         with mock.patch.object(self.opener, "open", return_value=body):
-            _, headers, _ = self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s")
+            tagged = "/tvpinfo/p/segments/1/video-2/seg_1.m4s?s="
+            _, headers, _ = self.get(tagged + rr.source_tag(BASE_B))
         self.assertEqual(headers["Cache-Control"], "no-store")
 
     def test_playlists_gzip_when_accepted(self) -> None:
