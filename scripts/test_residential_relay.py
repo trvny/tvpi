@@ -157,6 +157,13 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(resolved(channel)[0], BASE_B)
         self.assertEqual(len(resolver.calls), 2)
 
+    def test_resolver_exception_is_a_failed_resolve(self) -> None:
+        def broken(_channel_id: str, _preferred: int | None):
+            raise ConnectionResetError("cut off")
+
+        channel = rr.Channel("tvpinfo", "399699", resolver=broken)
+        self.assertIsNone(channel.resolve())
+
     def test_bare_media_playlist_source_is_refused(self) -> None:
         def media_only(_channel_id: str, _preferred: int | None):
             return BASE_A + "video-2.m3u8", MEDIA, 1

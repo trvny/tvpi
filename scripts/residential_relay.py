@@ -174,7 +174,11 @@ class Channel:
 
     def _refresh(self, drop_on_failure: bool) -> tuple[str, str] | None:
         """Call the resolver; caller holds _refresh_lock."""
-        resolved = self._resolver(self.channel_id, self.source_index)
+        try:
+            resolved = self._resolver(self.channel_id, self.source_index)
+        except Exception as exc:  # noqa: BLE001 - e.g. IncompleteRead from the API
+            print(f"[{self.slug}] resolve failed: {exc!r}", file=sys.stderr)
+            resolved = None
         base: str | None = None
         manifest, index = "", 0
         if resolved:
