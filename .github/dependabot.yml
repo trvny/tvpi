@@ -21,3 +21,16 @@ updates:
     groups:
       worker-toolchain:
         patterns: ["*"]
+
+  # Self-hosted package build toolchain (pyinstaller), exact-pinned in
+  # scripts/requirements-selfhost.txt. cloudflared is pinned in
+  # selfhost-release.yml env and is NOT covered: no Dependabot ecosystem for it.
+  - package-ecosystem: "pip"
+    directory: "/scripts"
+    schedule:
+      interval: "weekly"
+      time: "21:37"
+      timezone: "Europe/Warsaw"
+    groups:
+      selfhost-toolchain:
+        patterns: ["*"]
