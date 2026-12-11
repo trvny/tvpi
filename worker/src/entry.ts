@@ -29,6 +29,22 @@ const API_CATALOG = { linkset: PUBLIC_RESOURCES.map(resource => ({
   "service-desc": [{ href: WORKER_ORIGIN + "/openapi.json", type: "application/json" }],
   "service-doc": [{ href: WORKER_ORIGIN + "/llms-full.txt", type: "text/plain" }],
 })) };
+const channelFields = ["id", "number", "slug", "name", "group", "logo", "streamUrl"];
+const RESPONSE_SCHEMAS = {
+  "/api/channels": { type: "object", required: ["version", "playlistUrl", "channels"], properties: {
+    version: { type: "integer", const: 1 }, playlistUrl: { type: "string", format: "uri" },
+    channels: { type: "array", items: { type: "object", required: channelFields,
+      properties: Object.fromEntries(channelFields.map(field => [field, { type: "string", ...(["logo", "streamUrl"].includes(field) ? { format: "uri" } : {}) }])) } },
+  } },
+  "/api/status": { type: "object", required: ["version", "generatedAt", "meaning", "channels"], properties: {
+    version: { type: "integer", const: 1 }, generatedAt: { type: "string", format: "date-time" }, meaning: { type: "string" },
+    channels: { type: "array", items: { type: "object", required: ["slug", "manifest", "updatedAt"], properties: {
+      slug: { type: "string" }, manifest: { type: "string", enum: ["fresh", "stale", "missing", "unknown"] },
+      updatedAt: { type: ["string", "null"], format: "date-time" },
+    } } },
+  } },
+  "/playlist.m3u": { type: "string" },
+};
 const OPENAPI = {
   openapi: "3.1.0",
   info: { title: "TVPI public API", version: "1.0.0", description: "Read-only channel and playlist discovery. Manifest freshness does not establish playback." },
@@ -36,7 +52,7 @@ const OPENAPI = {
   paths: Object.fromEntries(PUBLIC_RESOURCES.map(resource => [resource.path, {
     get: { operationId: resource.operationId, description: resource.description,
       responses: { 200: { description: resource.description, content: {
-        [resource.type]: { schema: { type: resource.type === "application/json" ? "object" : "string" } },
+        [resource.type]: { schema: RESPONSE_SCHEMAS[resource.path] },
       } } } },
   }])),
 };
@@ -153,7 +169,7 @@ ${API_GUIDE}
 
 ## Non-public operation
 
-POST /push/<slug> is an authenticated maintenance path. Discovery documentation intentionally does not expose credentials or operational secrets.
+Maintenance operations require authentication and are outside the public API contract.
 `;
 
 function pushedManifest(value: unknown): string | null {
