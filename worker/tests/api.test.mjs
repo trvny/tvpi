@@ -161,3 +161,35 @@ test("relay down, timing out, not a playlist or unset: existing pushed-manifest 
     });
   }
 });
+
+test("public discovery catalogs are readable without storage and exclude maintenance routes", async () => {
+  const { env, calls } = environment();
+  const catalogPath = "/.well-known/api-catalog";
+  const catalog = await tvpi.fetch(new Request(ORIGIN + catalogPath), env, ctx);
+  assert.equal(catalog.status, 200);
+  assert.match(catalog.headers.get("content-type"), /^application\/linkset\+json; profile=/);
+  assert.equal(catalog.headers.get("access-control-allow-origin"), "*");
+  const linkset = (await catalog.json()).linkset;
+  const openapi = await tvpi.fetch(new Request(ORIGIN + "/openapi.json"), env, ctx);
+  const spec = await openapi.json();
+  assert.deepEqual(Object.keys(spec.paths), ["/api/channels", "/api/status", "/playlist.m3u"]);
+  assert.deepEqual(linkset.map(e => e.anchor), Object.keys(spec.paths).map(p => ORIGIN + p));
+  assert.match(spec.paths["/api/status"].get.description, /does not verify playback/);
+  const head = await tvpi.fetch(new Request(ORIGIN + catalogPath, { method: "HEAD" }), env, ctx);
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("link"), '</.well-known/api-catalog>; rel="api-catalog"');
+  assert.equal(await head.text(), "");
+  const denied = await tvpi.fetch(new Request(ORIGIN + catalogPath, { method: "POST" }), env, ctx);
+  assert.equal(denied.status, 405);
+  const ard = await tvpi.fetch(new Request(ORIGIN + "/.well-known/ard.json"), env, ctx);
+  assert.equal((await ard.json()).entries[0].url, ORIGIN + catalogPath);
+  for (const path of ["/llms.txt", "/llms-full.txt", "/index.md"]) {
+    const response = await tvpi.fetch(new Request(ORIGIN + path), env, ctx);
+    const guide = await response.text();
+    for (const resource of [...Object.keys(spec.paths), catalogPath, "/openapi.json", "/.well-known/ard.json"]) {
+      assert.ok(guide.includes(ORIGIN + resource), resource);
+    }
+  }
+  assert.equal(calls.head, 0);
+  assert.equal(calls.get, 0);
+});

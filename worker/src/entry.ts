@@ -10,6 +10,56 @@ const manifestKey = (slug: string): string => `manifests/${slug}.m3u8`;
 const APPROVED_VOLUNTEER_IDS = new Set<string>([]);
 
 const WORKER_ORIGIN = "https://tvpi.travny.workers.dev";
+const API_CATALOG_PATH = "/.well-known/api-catalog";
+const API_CATALOG_TYPE = 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"';
+const API_CATALOG_LINK = '</.well-known/api-catalog>; rel="api-catalog"';
+const DISCOVERY_LINK = '</index.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby", ' + API_CATALOG_LINK;
+
+// Public read-only contract. No push credentials, relay origins or signed URLs.
+const PUBLIC_RESOURCES = [
+  { path: "/api/channels", operationId: "getChannels", title: "Channel catalog", type: "application/json",
+    description: "Stable channel IDs, names and playlist links; no signed upstream URLs." },
+  { path: "/api/status", operationId: "getManifestStatus", title: "Manifest freshness", type: "application/json",
+    description: "R2 pushed-manifest freshness only; does not verify playback." },
+  { path: "/playlist.m3u", operationId: "getPlaylist", title: "Combined playlist", type: "application/x-mpegurl",
+    description: "Stable M3U with per-channel entry points." },
+] as const;
+const API_CATALOG = { linkset: PUBLIC_RESOURCES.map(resource => ({
+  anchor: WORKER_ORIGIN + resource.path,
+  "service-desc": [{ href: WORKER_ORIGIN + "/openapi.json", type: "application/json" }],
+  "service-doc": [{ href: WORKER_ORIGIN + "/llms-full.txt", type: "text/plain" }],
+})) };
+const OPENAPI = {
+  openapi: "3.1.0",
+  info: { title: "TVPI public API", version: "1.0.0", description: "Read-only channel and playlist discovery. Manifest freshness does not establish playback." },
+  servers: [{ url: WORKER_ORIGIN }],
+  paths: Object.fromEntries(PUBLIC_RESOURCES.map(resource => [resource.path, {
+    get: { operationId: resource.operationId, description: resource.description,
+      responses: { 200: { description: resource.description, content: {
+        [resource.type]: { schema: { type: resource.type === "application/json" ? "object" : "string" } },
+      } } } },
+  }])),
+};
+const ARD = {
+  specVersion: "0.9",
+  host: { displayName: "TVPI", identifier: "tvpi.travny.workers.dev", documentationUrl: WORKER_ORIGIN + "/llms.txt" },
+  entries: [{
+    identifier: "urn:air:tvpi.travny.workers.dev:api:public",
+    displayName: "TVPI public API",
+    type: "application/linkset+json",
+    url: WORKER_ORIGIN + API_CATALOG_PATH,
+    description: "Read-only stable channel directory, manifest freshness and playlists.",
+    capabilities: ["tv-channel-discovery", "manifest-freshness", "playlist"],
+    representativeQueries: ["List the available channel URLs", "Check pushed manifest freshness"],
+  }],
+};
+const API_GUIDE = [
+  ...PUBLIC_RESOURCES.map(resource => "- [" + resource.title + "](" + WORKER_ORIGIN + resource.path + "): " + resource.description),
+  "- [API catalog](" + WORKER_ORIGIN + API_CATALOG_PATH + "): RFC 9727.",
+  "- [OpenAPI](" + WORKER_ORIGIN + "/openapi.json): public HTTP contract.",
+  "- [ARD](" + WORKER_ORIGIN + "/.well-known/ard.json): agent resources.",
+].join("\n");
+
 const WORKER_ROBOTS = `User-agent: GPTBot
 User-agent: OAI-SearchBot
 User-agent: OAI-AdsBot
@@ -60,7 +110,7 @@ const WORKER_INDEX_MD = `# TVPI streaming Worker
 
 > Stable M3U and HLS entry points for the TVP channels exposed by TRAVNY.
 
-- [Combined playlist](${WORKER_ORIGIN}/playlist.m3u)
+${API_GUIDE}
 - [Human TV page](https://bartek.travny.workers.dev/tv/)
 - [Concise LLM guide](${WORKER_ORIGIN}/llms.txt)
 - [Full LLM guide](${WORKER_ORIGIN}/llms-full.txt)
@@ -75,7 +125,7 @@ const WORKER_LLMS = `# TVPI streaming Worker
 ## Resources
 
 - [Worker overview](${WORKER_ORIGIN}/index.md): Markdown description of the Worker.
-- [Combined playlist](${WORKER_ORIGIN}/playlist.m3u): stable M3U containing all channel endpoints.
+${API_GUIDE}
 - [Human TV page](https://bartek.travny.workers.dev/tv/index.md): Markdown page for the browser UI.
 - [Full LLM guide](${WORKER_ORIGIN}/llms-full.txt): complete Worker guide.
 - [Source](https://github.com/trvny/tvpi/tree/main/worker): implementation and deployment files.
@@ -96,7 +146,7 @@ TVP upstream signatures are short-lived. Clients should store the stable Worker 
 
 ## Public resources
 
-- [Combined playlist](${WORKER_ORIGIN}/playlist.m3u)
+${API_GUIDE}
 - [Markdown Worker overview](${WORKER_ORIGIN}/index.md)
 - [Human TV page](https://bartek.travny.workers.dev/tv/index.md)
 - [Source](https://github.com/trvny/tvpi/tree/main/worker)
@@ -156,7 +206,7 @@ function withStreamDiscovery(response: Response): Response {
   headers.set("X-Robots-Tag", "noindex, nofollow");
   headers.set(
     "Link",
-    '</index.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"',
+    DISCOVERY_LINK,
   );
   return new Response(response.body, {
     status: response.status,
@@ -326,6 +376,27 @@ export default {
       } });
     }
 
+    const agentDiscovery = new Map<string, [object, string]>([
+      [API_CATALOG_PATH, [API_CATALOG, API_CATALOG_TYPE]],
+      ["/openapi.json", [OPENAPI, "application/json"]],
+      ["/.well-known/ard.json", [ARD, "application/ard+json"]],
+    ]).get(path);
+    if (agentDiscovery) {
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        return new Response(null, { status: 405, headers: { Allow: "GET, HEAD" } });
+      }
+      const [document, contentType] = agentDiscovery;
+      return new Response(request.method === "HEAD" ? null : JSON.stringify(document, null, 2) + "\n", {
+        headers: {
+          "Content-Type": contentType + "; charset=utf-8",
+          "Cache-Control": "public, max-age=3600",
+          "Access-Control-Allow-Origin": "*",
+          "X-Robots-Tag": "noindex, follow",
+          "Link": API_CATALOG_LINK,
+        },
+      });
+    }
+
     const discovery = new Map<string, [string, string, number]>([
       ["/robots.txt", [WORKER_ROBOTS, "text/plain; charset=utf-8", 86400]],
       ["/index.md", [WORKER_INDEX_MD, "text/markdown; charset=utf-8", 3600]],
@@ -338,6 +409,7 @@ export default {
         headers: {
           "Content-Type": contentType,
           "Cache-Control": `public, max-age=${maxAge}`,
+          ...(path === "/robots.txt" ? {} : { "Link": DISCOVERY_LINK }),
         },
       });
     }
@@ -350,7 +422,7 @@ export default {
           "Access-Control-Allow-Origin": "*",
           "X-Playlist-Type": "stable-channel-endpoints",
           "X-Robots-Tag": "noindex, nofollow",
-          "Link": '</index.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"',
+          "Link": DISCOVERY_LINK,
         },
       });
     }
@@ -383,7 +455,7 @@ export default {
             "X-Source": "push-manifest",
             "X-Manifest": "normalized",
             "X-Robots-Tag": "noindex, nofollow",
-            "Link": '</index.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"',
+            "Link": DISCOVERY_LINK,
           },
         });
       }
