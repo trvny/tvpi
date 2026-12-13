@@ -131,6 +131,18 @@ test("unknown media paths do not reach private relay; writes are rejected", asyn
   assert.equal(write.status, 405);
   const unknown = await tvpi.fetch(new Request(ORIGIN + "/unknown/p/segment.ts"), env, ctx);
   assert.equal(unknown.status, 404);
+  const invalid = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/encoded%5csegment.ts"), env, ctx);
+  assert.equal(invalid.status, 404);
+});
+
+test("relay refuses external and cross-channel playlist URIs", async () => {
+  const { env } = environment();
+  for (const uri of ["https://outside.example/stream.ts", "/tvp2/p/segment.ts", "/tvp1/p/%2e%2e/secret"]) {
+    env.RELAY = { async fetch() { return new Response("#EXTM3U\n" + uri + "\n", { headers: { "content-type": "application/vnd.apple.mpegurl" } }); } };
+    const response = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/variant.m3u8"), env, ctx);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("location"), null);
+  }
 });
 
 test("unavailable relay preserves the existing pushed-manifest fallback", async () => {

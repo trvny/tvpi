@@ -258,6 +258,7 @@ async function syncManifest(env: Env, slug: string, manifest: string | null): Pr
 
 // Existing residential relay, reached privately through its Tunnel VPC binding.
 const RELAY_PRIVATE_ORIGIN = "http://127.0.0.1:8787";
+// Only accepted while decoding legacy relay output; never used as a fetch destination.
 const RELAY_LEGACY_ORIGIN = "https://tvpi-live.bartek.lol";
 const relayRetryAfter = new Map<string, number>();
 const RELAY_RETRY_MS = 10_000;
@@ -268,8 +269,8 @@ function relayMediaSlug(path: string): string | undefined {
   if (match[2]) {
     try {
       const decoded = decodeURIComponent(match[2]);
-      if (/[\\\\?#\u0000-\u001f]/u.test(decoded)
-        || decoded.split("/").some(part => !part || part === "." || part === "..")) return;
+      const invalid = [...decoded].some(char => char.charCodeAt(0) < 32 || "\\?#".includes(char));
+      if (invalid || decoded.split("/").some(part => !part || part === "." || part === "..")) return;
     } catch { return; }
   }
   return match[1];
