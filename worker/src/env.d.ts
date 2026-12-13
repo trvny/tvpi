@@ -5,8 +5,4 @@
 // here by hand. Global `interface Env` merges across files.
 interface Env {
   PUSH_TOKEN: string;
-  // Optional public origin of scripts/residential_relay.py (e.g. a tunnel hostname).
-  // Unset or empty = relay off. Stored as a Worker secret (`wrangler secret put RELAY_ORIGIN`)
-  // so it survives deploys and isn't committed, leaving forks unaffected.
-  RELAY_ORIGIN?: string;
 }

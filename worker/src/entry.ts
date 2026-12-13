@@ -9,7 +9,7 @@ const manifestKey = (slug: string): string => `manifests/${slug}.m3u8`;
 // the random bearer credentials themselves stay DPAPI-protected on each runner.
 const APPROVED_VOLUNTEER_IDS = new Set<string>([]);
 
-const WORKER_ORIGIN = "https://tvpi.travny.workers.dev";
+const WORKER_ORIGIN = "https://tvpi.bartek.lol";
 const API_CATALOG_PATH = "/.well-known/api-catalog";
 const API_CATALOG_TYPE = 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"';
 const API_CATALOG_LINK = '</.well-known/api-catalog>; rel="api-catalog"';
@@ -58,9 +58,9 @@ const OPENAPI = {
 };
 const ARD = {
   specVersion: "0.9",
-  host: { displayName: "TVPI", identifier: "tvpi.travny.workers.dev", documentationUrl: WORKER_ORIGIN + "/llms.txt" },
+  host: { displayName: "TVPI", identifier: "tvpi.bartek.lol", documentationUrl: WORKER_ORIGIN + "/llms.txt" },
   entries: [{
-    identifier: "urn:air:tvpi.travny.workers.dev:api:public",
+    identifier: "urn:air:tvpi.bartek.lol:api:public",
     displayName: "TVPI public API",
     type: "application/linkset+json",
     url: WORKER_ORIGIN + API_CATALOG_PATH,
@@ -127,7 +127,7 @@ const WORKER_INDEX_MD = `# TVPI streaming Worker
 > Stable M3U and HLS entry points for the TVP channels exposed by TRAVNY.
 
 ${API_GUIDE}
-- [Human TV page](https://bartek.travny.workers.dev/tv/)
+- [Human TV page](https://bartek.lol/tv/)
 - [Concise LLM guide](${WORKER_ORIGIN}/llms.txt)
 - [Full LLM guide](${WORKER_ORIGIN}/llms-full.txt)
 - [Source](https://github.com/trvny/tvpi/tree/main/worker)
@@ -142,7 +142,7 @@ const WORKER_LLMS = `# TVPI streaming Worker
 
 - [Worker overview](${WORKER_ORIGIN}/index.md): Markdown description of the Worker.
 ${API_GUIDE}
-- [Human TV page](https://bartek.travny.workers.dev/tv/index.md): Markdown page for the browser UI.
+- [Human TV page](https://bartek.lol/tv/index.md): Markdown page for the browser UI.
 - [Full LLM guide](${WORKER_ORIGIN}/llms-full.txt): complete Worker guide.
 - [Source](https://github.com/trvny/tvpi/tree/main/worker): implementation and deployment files.
 `;
@@ -164,7 +164,7 @@ TVP upstream signatures are short-lived. Clients should store the stable Worker 
 
 ${API_GUIDE}
 - [Markdown Worker overview](${WORKER_ORIGIN}/index.md)
-- [Human TV page](https://bartek.travny.workers.dev/tv/index.md)
+- [Human TV page](https://bartek.lol/tv/index.md)
 - [Source](https://github.com/trvny/tvpi/tree/main/worker)
 
 ## Non-public operation
@@ -256,67 +256,113 @@ async function syncManifest(env: Env, slug: string, manifest: string | null): Pr
   }
 }
 
-// Optional residential relay (scripts/residential_relay.py behind a tunnel). TVP tokens only
-// play from the IP that resolved them, so while the relay serves a channel, its endpoints
-// redirect there and every viewer streams through that one home connection. The check is a
-// HEAD on the relay's own channel master (so a channel the relay can't resolve keeps the
-// pushed-manifest fallback), cached per isolate.
-const RELAY_HEALTH_TTL_MS = 30_000;
-const RELAY_HEALTH_TIMEOUT_MS = 3_000;
-const RELAY_DOWN_TTL_MS = 10_000; // a warming relay gets retried sooner than a healthy one
-const relayHealth = new Map<string, { up: boolean; until: number }>();
+// Existing residential relay, reached privately through its Tunnel VPC binding.
+const RELAY_PRIVATE_ORIGIN = "http://127.0.0.1:8787";
+const RELAY_LEGACY_ORIGIN = "https://tvpi-live.bartek.lol";
+const relayRetryAfter = new Map<string, number>();
+const RELAY_RETRY_MS = 10_000;
 
-async function healthyRelay(env: Env, slug: string): Promise<string | null> {
-  const origin = (env.RELAY_ORIGIN ?? "").trim().replace(/\/+$/, "");
-  if (!origin) return null;
-  const key = `${origin} ${slug}`;
-  const cached = relayHealth.get(key);
-  if (cached && cached.until > Date.now()) return cached.up ? origin : null;
-  let up = false;
-  try {
-    const res = await fetch(`${origin}/${slug}.m3u8`, {
-      method: "HEAD",
-      signal: AbortSignal.timeout(RELAY_HEALTH_TIMEOUT_MS),
-    });
-    // Only the relay's playlist handler counts: an HTML page from the tunnel or a sign-in
-    // redirect target must not divert viewers away from the pushed manifest.
-    up = res.ok && (res.headers.get("content-type") ?? "").includes("mpegurl");
-  } catch {
-    up = false;
+function relayMediaSlug(path: string): string | undefined {
+  const match = /^\/([a-z0-9]+)\/(?:p\/(.+)|x\/([A-Za-z0-9_-]{8,64}))$/u.exec(path);
+  if (!match || !CHANNELS.some(ch => ch.slug === match[1])) return;
+  if (match[2]) {
+    try {
+      const decoded = decodeURIComponent(match[2]);
+      if (/[\\\\?#\u0000-\u001f]/u.test(decoded)
+        || decoded.split("/").some(part => !part || part === "." || part === "..")) return;
+    } catch { return; }
   }
-  const ttl = up ? RELAY_HEALTH_TTL_MS : RELAY_DOWN_TTL_MS;
-  relayHealth.set(key, { up, until: Date.now() + ttl });
-  return up ? origin : null;
+  return match[1];
 }
 
-function relayRedirect(relay: string, slug: string): Response {
-  return new Response(null, {
-    status: 302,
-    headers: {
-      "Location": `${relay}/${slug}.m3u8`,
-      "Cache-Control": "no-store",
+// Older residential installs may still emit their old tunnel origin.
+// Rebase both playlist lines and URI attributes; never expose another host.
+function rebaseRelayPlaylist(body: string, path: string, slug: string): string {
+  if (!pushedManifest(body)) throw new Error("invalid relay playlist");
+  function rebase(value: string) {
+    const target = new URL(value, WORKER_ORIGIN + path);
+    if (![WORKER_ORIGIN, RELAY_LEGACY_ORIGIN, RELAY_PRIVATE_ORIGIN].includes(target.origin)
+      || relayMediaSlug(target.pathname) !== slug || target.username || target.password) {
+      throw new Error("invalid relay URI");
+    }
+    return WORKER_ORIGIN + target.pathname + target.search;
+  }
+  return body.split(/\r?\n/u).map(line => {
+    const trimmed = line.trim();
+    if (!trimmed) return "";
+    return trimmed.startsWith("#")
+      ? trimmed.replace(/URI="([^"]+)"/gu, (_, uri: string) => 'URI="' + rebase(uri) + '"')
+      : rebase(trimmed);
+  }).join("\n");
+}
+
+async function relayResponse(request: Request, env: Env, path: string, slug: string, master: boolean): Promise<Response | null> {
+  if (!env.RELAY) return null;
+  if (master && (relayRetryAfter.get(slug) ?? 0) > Date.now()) return null;
+  const url = new URL(request.url);
+  const target = RELAY_PRIVATE_ORIGIN + path + url.search;
+  const headers = new Headers({ "Accept": "*/*",
+    // The local relay must count tunneled viewers against its upload budget.
+    "CF-Connecting-IP": request.headers.get("CF-Connecting-IP") || "192.0.2.1",
+    "X-TVPI-Remote": "1",
+  });
+  const range = request.headers.get("Range");
+  if (range) headers.set("Range", range);
+  try {
+    const upstream = await env.RELAY.fetch(target, {
+      method: request.method, headers, redirect: "manual",
+      signal: AbortSignal.timeout(master ? 8_000 : 30_000),
+    });
+    const type = upstream.headers.get("content-type") ?? "";
+    const playlist = type.toLowerCase().includes("mpegurl");
+    if (!upstream.ok || (master && !playlist) || (!playlist && type.includes("text/html"))) {
+      await upstream.body?.cancel();
+      throw new Error("relay unavailable");
+    }
+    const resultHeaders = new Headers({
+      "Content-Type": type || "application/octet-stream",
       "Access-Control-Allow-Origin": "*",
+      "Access-Control-Expose-Headers": "Content-Range, Accept-Ranges, X-Source",
       "X-Source": "relay",
       "X-Robots-Tag": "noindex, nofollow",
-    },
-  });
+    });
+    for (const key of ["cache-control", "content-range", "accept-ranges", "etag", "last-modified"]) {
+      const value = upstream.headers.get(key);
+      if (value) resultHeaders.set(key, value);
+    }
+    if (!resultHeaders.has("cache-control") || playlist) resultHeaders.set("Cache-Control", "no-store");
+    let body: BodyInit | null = null;
+    if (request.method !== "HEAD") {
+      if (playlist) {
+        body = rebaseRelayPlaylist(await upstream.text(), path, slug);
+        resultHeaders.delete("etag");
+        resultHeaders.delete("last-modified");
+      } else {
+        const size = upstream.headers.get("content-length");
+        if (size) resultHeaders.set("Content-Length", size);
+        body = upstream.body;
+      }
+    }
+    relayRetryAfter.delete(slug);
+    return new Response(body, { status: upstream.status, headers: resultHeaders });
+  } catch {
+    if (master) relayRetryAfter.set(slug, Date.now() + RELAY_RETRY_MS);
+    return null;
+  }
 }
 
-// Nested per-channel playlist pointing at this Worker's stable .m3u8, so it never embeds a
-// signed upstream URL while the relay is up.
-function relayChannelPlaylist(origin: string, ch: (typeof CHANNELS)[number]): Response {
-  const slug = ch.slug;
+function channelPlaylist(ch: (typeof CHANNELS)[number]): Response {
   const body = [
     "#EXTM3U",
     `#EXTINF:-1 tvg-id="${ch.id}" tvg-name="${ch.name}" tvg-logo="${ch.logo}" group-title="${ch.group}",${ch.name}`,
-    `${origin}/${slug}.m3u8`,
+    `${WORKER_ORIGIN}/${ch.slug}.m3u8`,
   ].join("\n") + "\n";
   return new Response(body, {
     headers: {
       "Content-Type": "application/x-mpegurl",
       "Cache-Control": "no-store",
       "Access-Control-Allow-Origin": "*",
-      "X-Source": "relay",
+      "X-Playlist-Type": "stable-channel-endpoints",
     },
   });
 }
@@ -430,8 +476,8 @@ export default {
       });
     }
 
-    if (request.method === "GET" && (path === "/" || path === "/playlist.m3u")) {
-      return new Response(buildStablePlaylist(url.origin), {
+    if ((request.method === "GET" || request.method === "HEAD") && (path === "/" || path === "/playlist.m3u")) {
+      return new Response(request.method === "HEAD" ? null : buildStablePlaylist(WORKER_ORIGIN), {
         headers: {
           "Content-Type": "application/x-mpegurl",
           "Cache-Control": "no-store",
@@ -444,26 +490,35 @@ export default {
     }
 
     const isRead = request.method === "GET" || request.method === "HEAD";
-    if (isRead && /^\/[a-z0-9]+\.m3u8?$/.test(path)) {
-      const slug = path.slice(1).replace(/\.m3u8?$/, "");
-      const channel = CHANNELS.find((ch) => ch.slug === slug);
-      const relay = channel ? await healthyRelay(env, slug) : null;
-      if (channel && relay) {
-        const stream = path.endsWith(".m3u8")
-          ? relayRedirect(relay, slug)
-          : relayChannelPlaylist(url.origin, channel);
-        const response = withStreamDiscovery(stream);
-        return request.method === "HEAD"
-          ? new Response(null, { status: response.status, headers: response.headers })
-          : response;
+    const mediaSlug = relayMediaSlug(path);
+    const channel = /^\/[a-z0-9]+\.m3u8?$/u.test(path)
+      ? CHANNELS.find(ch => ch.slug === path.slice(1).replace(/\.m3u8?$/u, "")) : undefined;
+    if (request.method === "OPTIONS" && (mediaSlug || channel)) {
+      return new Response(null, { status: 204, headers: {
+        "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "Range", "Access-Control-Max-Age": "600",
+      } });
+    }
+    if (mediaSlug) {
+      if (!isRead) return new Response(null, { status: 405, headers: { Allow: "GET, HEAD, OPTIONS" } });
+      return await relayResponse(request, env, path, mediaSlug, false)
+        ?? new Response(request.method === "HEAD" ? null : "Relay unavailable.\n", { status: 503,
+          headers: { "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" } });
+    }
+    if (isRead && channel) {
+      if (path.endsWith(".m3u")) {
+        const response = withStreamDiscovery(channelPlaylist(channel));
+        return request.method === "HEAD" ? new Response(null, { headers: response.headers }) : response;
       }
+      const relay = await relayResponse(request, env, path, channel.slug, true);
+      if (relay) return withStreamDiscovery(relay);
     }
 
-    if (request.method === "GET" && path.endsWith(".m3u8")) {
+    if (isRead && channel && path.endsWith(".m3u8")) {
       const slug = path.slice(1, -".m3u8".length);
       const manifest = await readManifest(env, slug);
       if (manifest) {
-        return new Response(manifest, {
+        return new Response(request.method === "HEAD" ? null : manifest, {
           headers: {
             "Content-Type": "application/vnd.apple.mpegurl",
             "Cache-Control": "no-store",

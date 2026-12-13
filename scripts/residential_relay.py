@@ -584,7 +584,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         as remote, so a port-forward or public IP can't bypass the cap. (A VPN
         that hands out private addresses counts as home: the owner's choice.)
         """
-        if self.headers.get("Cf-Connecting-Ip"):
+        if self.headers.get("Cf-Connecting-Ip") or self.headers.get("X-TVPI-Remote") == "1":
             return False
         return self._private_peer()
 
