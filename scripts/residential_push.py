@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-WORKER_BASE = "https://tvpi.travny.workers.dev"
+WORKER_BASE = "https://tvpi.bartek.lol"
 
 CHANNELS = {
     "tvp1": "399697",

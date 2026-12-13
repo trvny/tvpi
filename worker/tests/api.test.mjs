@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import tvpi from "../src/entry.ts";
 
-const ORIGIN = "https://tvpi.travny.workers.dev";
+const ORIGIN = "https://tvpi.bartek.lol";
 const ctx = { waitUntil() {} };
 
 function environment() {
@@ -82,84 +82,77 @@ test("legacy playlist and normalized manifest still share the catalog", async ()
   assert.match(await hls.text(), /#EXTM3U/);
 });
 
-async function withFetch(impl, fn) {
-  const original = globalThis.fetch;
-  const fetches = [];
-  globalThis.fetch = async (input, init) => {
-    fetches.push(String(input));
-    return impl(String(input), init);
-  };
-  try {
-    await fn(fetches);
-  } finally {
-    globalThis.fetch = original;
-  }
-}
-
-test("healthy relay: .m3u8 redirects there, .m3u points at the stable .m3u8", async () => {
-  const relay = "https://relay-up.example";
+test("private relay serves master, nested playlists, URI attributes and media on the canonical host", async () => {
   const { env, calls } = environment();
-  env.RELAY_ORIGIN = relay + "/";
-  const playlist = () =>
-    new Response(null, { headers: { "content-type": "application/vnd.apple.mpegurl" } });
-  await withFetch(async () => playlist(), async (fetches) => {
-    const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
-    assert.equal(hls.status, 302);
-    assert.equal(hls.headers.get("location"), relay + "/tvp1.m3u8");
-    assert.equal(hls.headers.get("x-source"), "relay");
-    const again = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8", { method: "HEAD" }), env, ctx);
-    assert.equal(again.status, 302, "HEAD follows the relay too");
-    assert.equal(again.headers.get("location"), relay + "/tvp1.m3u8");
-    const nested = await tvpi.fetch(new Request(ORIGIN + "/tvpinfo.m3u"), env, ctx);
-    assert.equal(nested.status, 200);
-    const body = await nested.text();
-    assert.ok(body.includes(ORIGIN + "/tvpinfo.m3u8"));
-    assert.ok(!body.includes("tvp.pl/token"));
-    assert.deepEqual(
-      fetches,
-      [relay + "/tvp1.m3u8", relay + "/tvpinfo.m3u8"],
-      "one channel probe each, cached between requests",
-    );
-  });
-  assert.equal(calls.get, 0, "relay path does not read R2");
+  const requests = [];
+  env.RELAY = { async fetch(url, init) {
+    requests.push({ url, init });
+    assert.equal(new URL(url).origin, "http://127.0.0.1:8787");
+    assert.equal(init.redirect, "manual");
+    assert.equal(init.headers.get("x-tvpi-remote"), "1");
+    const path = new URL(url).pathname;
+    if (init.method === "HEAD") return new Response(null, { headers: { "content-type": "application/vnd.apple.mpegurl" } });
+    if (path.endsWith("/segment.ts")) {
+      assert.equal(init.headers.get("range"), "bytes=0-2");
+      return new Response("abc", { status: 206, headers: { "content-type": "video/mp2t", "content-range": "bytes 0-2/10" } });
+    }
+    const body = path === "/tvp1.m3u8"
+      ? '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nhttps://tvpi-live.bartek.lol/tvp1/p/variant.m3u8\n'
+      : '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="/tvp1/x/abcdefgh"\nsegment.ts?tag=1\n';
+    return new Response(body, { headers: { "content-type": "application/vnd.apple.mpegurl" } });
+  }};
+  const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
+  assert.equal(hls.status, 200);
+  assert.equal(hls.headers.get("location"), null);
+  const master = await hls.text();
+  assert.ok(master.includes(ORIGIN + "/tvp1/p/variant.m3u8"));
+  assert.ok(!master.includes("tvpi-live"));
+  const head = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8", { method: "HEAD" }), env, ctx);
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+  const nested = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/variant.m3u8"), env, ctx);
+  const body = await nested.text();
+  assert.ok(body.includes('URI="' + ORIGIN + '/tvp1/x/abcdefgh"'));
+  assert.ok(body.includes(ORIGIN + "/tvp1/p/segment.ts?tag=1"));
+  const media = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/segment.ts?tag=1", { headers: { Range: "bytes=0-2" } }), env, ctx);
+  assert.equal(media.status, 206);
+  assert.equal(media.headers.get("content-range"), "bytes 0-2/10");
+  assert.equal(await media.text(), "abc");
+  const m3u = await tvpi.fetch(new Request("https://tvpi.travny.workers.dev/tvp1.m3u"), env, ctx);
+  assert.ok((await m3u.text()).includes(ORIGIN + "/tvp1.m3u8"));
+  assert.equal(requests.length, 4);
+  assert.equal(calls.get, 0);
 });
 
-test("unknown slug never consults the relay", async () => {
+test("unknown media paths do not reach private relay; writes are rejected", async () => {
   const { env } = environment();
-  env.RELAY_ORIGIN = "https://relay-unknown.example";
-  await withFetch(async () => new Response("nope", { status: 404 }), async (fetches) => {
-    const res = await tvpi.fetch(new Request(ORIGIN + "/robots.m3u8"), env, ctx);
-    assert.notEqual(res.headers.get("x-source"), "relay");
-    assert.ok(!fetches.some((u) => new URL(u).hostname === "relay-unknown.example"));
-  });
+  env.RELAY = { fetch() { assert.fail("unexpected relay fetch"); } };
+  const write = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/segment.ts", { method: "POST" }), env, ctx);
+  assert.equal(write.status, 405);
+  const unknown = await tvpi.fetch(new Request(ORIGIN + "/unknown/p/segment.ts"), env, ctx);
+  assert.equal(unknown.status, 404);
+  const invalid = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/encoded%5csegment.ts"), env, ctx);
+  assert.equal(invalid.status, 404);
 });
 
-test("relay down, timing out, not a playlist or unset: existing pushed-manifest path", async () => {
-  const relays = [
-    "https://relay-down.example",
-    "https://relay-timeout.example",
-    "https://relay-html.example",
-    "",
-  ];
-  for (const relay of relays) {
-    const { env } = environment();
-    if (relay) env.RELAY_ORIGIN = relay;
-    await withFetch(async (url) => {
-      const host = new URL(url).hostname;
-      if (host === "relay-timeout.example") {
-        throw new DOMException("timeout", "TimeoutError");
-      }
-      if (host === "relay-html.example") {
-        return new Response("<html>sign in</html>", { headers: { "content-type": "text/html" } });
-      }
-      return new Response("down", { status: 502 });
-    }, async (fetches) => {
-      const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
-      assert.equal(hls.status, 200, relay || "unset");
-      assert.equal(hls.headers.get("x-source"), "push-manifest");
-      assert.deepEqual(fetches, relay ? [relay + "/tvp1.m3u8"] : [], "relay probed iff set");
-    });
+test("relay refuses external and cross-channel playlist URIs", async () => {
+  const { env } = environment();
+  for (const uri of ["https://outside.example/stream.ts", "/tvp2/p/segment.ts", "/tvp1/p/%2e%2e/secret"]) {
+    env.RELAY = { async fetch() { return new Response("#EXTM3U\n" + uri + "\n", { headers: { "content-type": "application/vnd.apple.mpegurl" } }); } };
+    const response = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/variant.m3u8"), env, ctx);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("location"), null);
   }
+});
+
+test("unavailable relay preserves the existing pushed-manifest fallback", async () => {
+  const { env } = environment();
+  env.RELAY = { async fetch() { throw new Error("offline"); } };
+  const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
+  assert.equal(hls.status, 200);
+  assert.equal(hls.headers.get("x-source"), "push-manifest");
+  const media = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/segment.ts"), env, ctx);
+  assert.equal(media.status, 503);
 });
 
 test("public discovery catalogs are readable without storage and exclude maintenance routes", async () => {

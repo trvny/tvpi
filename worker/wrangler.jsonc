@@ -7,6 +7,9 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "preview_urls": false,
+  "vpc_services": [
+    { "binding": "RELAY", "service_id": "01a26cd7-0c25-7a52-86a6-219886615bd7" }
+  ],
 
   // Global last-known-good store (L3a). The Polish residential pusher writes
   // fresh URLs here through /push; request-time resolution only reads them.
