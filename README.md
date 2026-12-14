@@ -246,7 +246,7 @@ zawsze wtedy, gdy chcesz oglądać.
 
 <!-- markdownlint-disable MD033 -->
 <!--STARTS_HERE_QUOTE_README-->
-<i>❝“Computers are good at following instructions, but not at reading your mind.”— Donald Knuth❞</i>
+<i>❝“Don’t document the problem, fix it.”— Atli Björgvin Oddsson❞</i>
 <!--ENDS_HERE_QUOTE_README-->
 <!-- markdownlint-enable MD033 -->
 
