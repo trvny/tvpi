@@ -33,7 +33,7 @@ DISABLE:
 
 # ACTION_ZIZMOR: now enabled and green (see below + .github/zizmor.yml).
 #   Runs offline; unpinned-uses waived to ref-pin; artipacked fixed via
-#   persist-credentials (deploy) or waived inline where the job pushes (refresh).
+#   persist-credentials (deploy).
 # TYPESCRIPT_STANDARD: can't locate worker/tsconfig.json from repo root;
 #   revisit with an explicit --project arg if you want this back.
 # JAVASCRIPT_STANDARD: standardjs mandates semicolon-free style; this codebase
@@ -54,4 +54,4 @@ ACTION_ZIZMOR_ARGUMENTS:
   - "--offline"
   - "--min-severity=low"
 
-FILTER_REGEX_EXCLUDE: "(package-lock\\.json|streams/.*\\.m3u)"
+FILTER_REGEX_EXCLUDE: "(package-lock\\.json)"

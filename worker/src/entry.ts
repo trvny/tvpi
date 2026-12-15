@@ -1,13 +1,4 @@
-import worker from "./index.ts";
 import { CHANNELS, buildStablePlaylist, publicChannels } from "./channels.ts";
-
-const MANIFEST_MAX_AGE_MS = 15 * 60_000;
-const MANIFEST_MAX_BYTES = 512 * 1024;
-const manifestKey = (slug: string): string => `manifests/${slug}.m3u8`;
-
-// SHA-256 IDs of per-runner volunteer credentials. IDs are safe to publish;
-// the random bearer credentials themselves stay DPAPI-protected on each runner.
-const APPROVED_VOLUNTEER_IDS = new Set<string>([]);
 
 const WORKER_ORIGIN = "https://tvpi.bartek.lol";
 const API_CATALOG_PATH = "/.well-known/api-catalog";
@@ -15,12 +6,10 @@ const API_CATALOG_TYPE = 'application/linkset+json; profile="https://www.rfc-edi
 const API_CATALOG_LINK = '</.well-known/api-catalog>; rel="api-catalog"';
 const DISCOVERY_LINK = '</index.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby", ' + API_CATALOG_LINK;
 
-// Public read-only contract. No push credentials, relay origins or signed URLs.
+// Public read-only contract. No relay origins or signed URLs.
 const PUBLIC_RESOURCES = [
   { path: "/api/channels", operationId: "getChannels", title: "Channel catalog", type: "application/json",
     description: "Stable channel IDs, names and playlist links; no signed upstream URLs." },
-  { path: "/api/status", operationId: "getManifestStatus", title: "Manifest freshness", type: "application/json",
-    description: "R2 pushed-manifest freshness only; does not verify playback." },
   { path: "/playlist.m3u", operationId: "getPlaylist", title: "Combined playlist", type: "application/x-mpegurl",
     description: "Stable M3U with per-channel entry points." },
 ] as const;
@@ -36,18 +25,11 @@ const RESPONSE_SCHEMAS = {
     channels: { type: "array", items: { type: "object", required: channelFields,
       properties: Object.fromEntries(channelFields.map(field => [field, { type: "string", ...(["logo", "streamUrl"].includes(field) ? { format: "uri" } : {}) }])) } },
   } },
-  "/api/status": { type: "object", required: ["version", "generatedAt", "meaning", "channels"], properties: {
-    version: { type: "integer", const: 1 }, generatedAt: { type: "string", format: "date-time" }, meaning: { type: "string" },
-    channels: { type: "array", items: { type: "object", required: ["slug", "manifest", "updatedAt"], properties: {
-      slug: { type: "string" }, manifest: { type: "string", enum: ["fresh", "stale", "missing", "unknown"] },
-      updatedAt: { type: ["string", "null"], format: "date-time" },
-    } } },
-  } },
   "/playlist.m3u": { type: "string" },
 };
 const OPENAPI = {
   openapi: "3.1.0",
-  info: { title: "TVPI public API", version: "1.0.0", description: "Read-only channel and playlist discovery. Manifest freshness does not establish playback." },
+  info: { title: "TVPI public API", version: "1.0.0", description: "Read-only channel and playlist discovery." },
   servers: [{ url: WORKER_ORIGIN }],
   paths: Object.fromEntries(PUBLIC_RESOURCES.map(resource => [resource.path, {
     get: { operationId: resource.operationId, description: resource.description,
@@ -64,9 +46,9 @@ const ARD = {
     displayName: "TVPI public API",
     type: "application/linkset+json",
     url: WORKER_ORIGIN + API_CATALOG_PATH,
-    description: "Read-only stable channel directory, manifest freshness and playlists.",
-    capabilities: ["tv-channel-discovery", "manifest-freshness", "playlist"],
-    representativeQueries: ["List the available channel URLs", "Check pushed manifest freshness"],
+    description: "Read-only stable channel directory and playlists.",
+    capabilities: ["tv-channel-discovery", "playlist"],
+    representativeQueries: ["List the available channel URLs"],
   }],
 };
 const API_GUIDE = [
@@ -118,12 +100,10 @@ User-agent: CCBot
 User-agent: SemanticScholarBot
 Content-Signal: ai-train=yes, search=yes, ai-input=yes
 Allow: /
-Disallow: /push/
 
 User-agent: *
 Content-Signal: ai-train=yes, search=yes, ai-input=yes
 Allow: /
-Disallow: /push/
 `;
 const WORKER_INDEX_MD = `# TVPI streaming Worker
 
@@ -157,11 +137,11 @@ Description: Complete LLM-oriented guide to the public TVPI streaming Worker.
 
 ## Stable playlist model
 
-GET / or GET /playlist.m3u returns a stable combined M3U. Its entries point to per-channel .m3u8 endpoints on the same Worker. Those endpoints serve a recently pushed manifest where available or fall through to the normal TVPI resolution stack.
+GET / or GET /playlist.m3u returns a stable combined M3U. Its entries point to per-channel .m3u8 endpoints on the same Worker. Each master playlist is fetched by a relay on a Polish home connection and passed through the Worker; variants and segments go straight to the relay on the same hostname. While the relay is offline the endpoints return 503.
 
 ## Freshness
 
-TVP upstream signatures are short-lived. Clients should store the stable Worker endpoint, not a resolved tokenized upstream URL. The project can use a Polish residential refresh path because TVP geo-filtering prevents some server-side environments from refreshing every channel directly.
+TVP upstream signatures are short-lived. Clients should store the stable Worker endpoint, not a resolved tokenized upstream URL. TVP geo-filtering blocks server-side environments, so streams are fetched by a relay on a Polish home connection and channels play only while it is online.
 
 ## Public resources
 
@@ -169,56 +149,7 @@ ${API_GUIDE}
 - [Markdown Worker overview](${WORKER_ORIGIN}/index.md)
 - [Human TV page](https://bartek.lol/tv/index.md)
 - [Source](https://github.com/trvny/tvpi/tree/main/worker)
-
-## Non-public operation
-
-Maintenance operations require authentication and are outside the public API contract.
 `;
-
-function pushedManifest(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > MANIFEST_MAX_BYTES) return null;
-  return value.trimStart().startsWith("#EXTM3U") ? value : null;
-}
-
-async function credentialId(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function authorizeVolunteer(request: Request, env: Env): Promise<Request> {
-  const headers = new Headers(request.headers);
-  headers.delete("X-TVPI-Volunteer");
-
-  const auth = headers.get("Authorization") ?? "";
-  const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
-  if (!token.startsWith("v1_")) return new Request(request, { headers });
-
-  const id = await credentialId(token);
-  if (APPROVED_VOLUNTEER_IDS.has(id) && env.PUSH_TOKEN) {
-    headers.set("Authorization", `Bearer ${env.PUSH_TOKEN}`);
-    headers.set("X-TVPI-Volunteer", id);
-  }
-  return new Request(request, { headers });
-}
-
-async function readManifest(env: Env, slug: string): Promise<string | null> {
-  try {
-    const object = await env.MIRROR.get(manifestKey(slug));
-    if (!object) return null;
-
-    const timestamp = Number(object.customMetadata?.ts);
-    if (!Number.isFinite(timestamp) || timestamp > Date.now()
-      || Date.now() - timestamp > MANIFEST_MAX_AGE_MS) {
-      return null;
-    }
-
-    return await object.text();
-  } catch {
-    return null;
-  }
-}
 
 function withStreamDiscovery(response: Response): Response {
   const headers = new Headers(response.headers);
@@ -232,31 +163,6 @@ function withStreamDiscovery(response: Response): Response {
     statusText: response.statusText,
     headers,
   });
-}
-
-function isPublicStreamPath(path: string): boolean {
-  return path === "/"
-    || path === "/playlist.m3u"
-    || path.endsWith(".m3u")
-    || path.endsWith(".m3u8");
-}
-async function syncManifest(env: Env, slug: string, manifest: string | null): Promise<void> {
-  try {
-    if (!manifest) {
-      await env.MIRROR.delete(manifestKey(slug));
-      return;
-    }
-
-    await env.MIRROR.put(manifestKey(slug), manifest, {
-      httpMetadata: {
-        contentType: "application/vnd.apple.mpegurl",
-        cacheControl: "no-store",
-      },
-      customMetadata: { ts: Date.now().toString() },
-    });
-  } catch {
-    // The URL push remains usable even when the optional manifest mirror fails.
-  }
 }
 
 // Residential relay, reached privately through its Tunnel VPC binding. On
@@ -286,7 +192,7 @@ function relayMediaSlug(path: string): string | undefined {
 // Older residential installs may still emit their old tunnel origin.
 // Rebase both playlist lines and URI attributes; never expose another host.
 function rebaseRelayPlaylist(body: string, path: string, slug: string): string {
-  if (!pushedManifest(body)) throw new Error("invalid relay playlist");
+  if (!body.trimStart().startsWith("#EXTM3U")) throw new Error("invalid relay playlist");
   function rebase(value: string) {
     const target = new URL(value, WORKER_ORIGIN + path);
     if (![WORKER_ORIGIN, RELAY_LEGACY_ORIGIN, RELAY_PRIVATE_ORIGIN].includes(target.origin)
@@ -398,26 +304,9 @@ function channelPlaylist(ch: (typeof CHANNELS)[number]): Response {
 }
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, "") || "/";
-
-    if (request.method === "POST" && path.startsWith("/push/")) {
-      const forwarded = await authorizeVolunteer(request, env);
-      let manifest: string | null = null;
-      try {
-        const body = (await forwarded.clone().json()) as { manifest?: unknown };
-        manifest = pushedManifest(body.manifest);
-      } catch {
-        // The base Worker returns the canonical invalid-JSON response.
-      }
-
-      const response = await worker.fetch(forwarded, env, ctx);
-      if (response.ok) {
-        await syncManifest(env, path.slice("/push/".length), manifest);
-      }
-      return response;
-    }
 
     // Read-only catalog; no signed upstream URLs in the public API.
     if ((request.method === "GET" || request.method === "HEAD") && path === "/api/channels") {
@@ -427,42 +316,6 @@ export default {
       }), { headers: {
         "Content-Type": "application/json; charset=utf-8",
         "Cache-Control": "public, max-age=120",
-        "Access-Control-Allow-Origin": "*",
-        "X-Robots-Tag": "noindex, nofollow",
-      } });
-    }
-
-    if ((request.method === "GET" || request.method === "HEAD") && path === "/api/status") {
-      if (request.method === "HEAD") {
-        return new Response(null, { headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "no-store",
-          "Access-Control-Allow-Origin": "*",
-          "X-Robots-Tag": "noindex, nofollow",
-        } });
-      }
-      const channels = await Promise.all(CHANNELS.map(async (ch) => {
-        try {
-          const object = await env.MIRROR.head(manifestKey(ch.slug));
-          if (!object) return { slug: ch.slug, manifest: "missing", updatedAt: null };
-          const ts = Number(object.customMetadata?.ts);
-          const fresh = Number.isFinite(ts) && ts > 0 && ts <= Date.now()
-            && Date.now() - ts < MANIFEST_MAX_AGE_MS;
-          return {
-            slug: ch.slug, manifest: fresh ? "fresh" : "stale",
-            updatedAt: Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString() : null,
-          };
-        } catch {
-          return { slug: ch.slug, manifest: "unknown", updatedAt: null };
-        }
-      }));
-      return new Response(JSON.stringify({
-        version: 1, generatedAt: new Date().toISOString(),
-        meaning: "R2 pushed-manifest freshness only; playback not verified.",
-        channels,
-      }), { headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-store",
         "Access-Control-Allow-Origin": "*",
         "X-Robots-Tag": "noindex, nofollow",
       } });
@@ -544,33 +397,17 @@ export default {
       if (relay) return withStreamDiscovery(relay);
     }
 
+    // No relay answer: an honest 503, never a stale manifest or a redirect to an
+    // expired token (TVP tokens are bound to the relay's IP).
+    const noStore = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" };
     if (isRead && channel && path.endsWith(".m3u8")) {
-      const slug = path.slice(1, -".m3u8".length);
-      const manifest = await readManifest(env, slug);
-      if (manifest) {
-        return new Response(request.method === "HEAD" ? null : manifest, {
-          headers: {
-            "Content-Type": "application/vnd.apple.mpegurl",
-            "Cache-Control": "no-store",
-            "Access-Control-Allow-Origin": "*",
-            "X-Source": "push-manifest",
-            "X-Manifest": "normalized",
-            "X-Robots-Tag": "noindex, nofollow",
-            "Link": DISCOVERY_LINK,
-          },
-        });
-      }
+      return withStreamDiscovery(new Response(request.method === "HEAD" ? null : "Relay unavailable.\n", {
+        status: 503,
+        headers: { ...noStore, "Retry-After": "10", "Access-Control-Allow-Origin": "*", "Content-Type": "text/plain" },
+      }));
     }
-
-    const delegated = await worker.fetch(request, env, ctx);
-    return isPublicStreamPath(path) ? withStreamDiscovery(delegated) : delegated;
-  },
-
-  async scheduled(
-    controller: ScheduledController,
-    env: Env,
-    ctx: ExecutionContext,
-  ): Promise<void> {
-    return worker.scheduled(controller, env, ctx);
+    return new Response(request.method === "HEAD" ? null : "Not found.\n", {
+      status: 404, headers: { ...noStore, "Content-Type": "text/plain" },
+    });
   },
 } satisfies ExportedHandler<Env>;

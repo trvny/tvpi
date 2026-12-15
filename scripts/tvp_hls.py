@@ -1,37 +1,17 @@
-#!/usr/bin/env python3
-"""Residential-IP push for tvpi.
+"""TVP HLS resolution shared by the residential relay.
 
-Run this on a machine with a Polish residential IP. It fetches each channel's
-live HLS URL directly from TVP's API, validates a media segment behind each HLS
-master, normalizes relative playlist references, and pushes the fresh URL into
-the Worker's cache/D1/R2 fallback stores.
-
-The last working HLS candidate index is cached locally. Later runs validate that
-candidate first and only scan every alternative when it stops working, cutting
-normal network and CPU work without giving up the full fallback scan.
-
-Set TVPI_MANIFEST_DIR to also write normalized manifests locally for testing
-players that mishandle redirects, relative audio playlists, or default audio.
-
-Env:
-  TVPI_PUSH_TOKEN   shared secret, must match the Worker's PUSH_TOKEN secret
-  TVPI_MANIFEST_DIR optional output directory for normalized .m3u8 manifests
-  TVPI_STATE_FILE   optional candidate-cache path
-
-Usage:
-  TVPI_PUSH_TOKEN=... python3 residential_push.py
+Resolves a channel's live HLS URL from TVP's API (from a Polish residential IP),
+validates a media segment behind each HLS master and normalizes relative playlist
+references. `residential_relay.py` is the only consumer; the old Worker push
+(`/push/<slug>`) and its candidate-index cache were removed.
 """
 import http.client
 import json
-import os
 import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
-
-WORKER_BASE = "https://tvpi.bartek.lol"
 
 CHANNELS = {
     "tvp1": "399697",
@@ -372,119 +352,3 @@ def fetch_hls(
     _, url, label, manifest, index = max(inspected_candidates)
     print(f"[{channel_id}] selected HLS {index}/{len(sources)} ({label})")
     return url, manifest, index
-
-
-def push(slug: str, url: str, manifest: str, token: str) -> bool:
-    req = urllib.request.Request(
-        f"{WORKER_BASE}/push/{slug}",
-        data=json.dumps({"url": url, "manifest": manifest}).encode(),
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": TVP_HEADERS["User-Agent"],
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=10) as res:
-            return res.status == 200
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode(errors="replace")
-        print(f"[{slug}] push rejected: {exc.code} {body}", file=sys.stderr)
-        return False
-    except urllib.error.URLError as exc:
-        print(f"[{slug}] push failed: {exc}", file=sys.stderr)
-        return False
-
-
-def configured_manifest_dir() -> Path | None:
-    value = os.environ.get("TVPI_MANIFEST_DIR")
-    if not value:
-        return None
-
-    directory = Path(value)
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        print(f"local manifests disabled: {exc}", file=sys.stderr)
-        return None
-    return directory
-
-
-def write_local_manifest(directory: Path | None, slug: str, manifest: str) -> None:
-    if not directory:
-        return
-    output = directory / f"{slug}.m3u8"
-    try:
-        output.write_text(manifest, encoding="utf-8")
-        print(f"[{slug}] wrote {output}")
-    except OSError as exc:
-        print(f"[{slug}] local manifest write failed: {exc}", file=sys.stderr)
-
-
-def configured_state_file() -> Path:
-    value = os.environ.get("TVPI_STATE_FILE")
-    if value:
-        return Path(value)
-    return Path(__file__).with_name(".residential_push_state.json")
-
-
-def load_preferences(path: Path) -> dict[str, int]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {
-        slug: index
-        for slug, index in data.items()
-        if slug in CHANNELS and isinstance(index, int) and index > 0
-    }
-
-
-def save_preferences(path: Path, preferences: dict[str, int]) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps(preferences, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        temporary.replace(path)
-    except OSError as exc:
-        print(f"candidate cache write failed: {exc}", file=sys.stderr)
-
-
-def main() -> int:
-    token = os.environ.get("TVPI_PUSH_TOKEN")
-    if not token:
-        print("TVPI_PUSH_TOKEN not set", file=sys.stderr)
-        return 1
-
-    manifest_dir = configured_manifest_dir()
-    state_file = configured_state_file()
-    preferences = load_preferences(state_file)
-    preferences_changed = False
-    ok = 0
-    for slug, channel_id in CHANNELS.items():
-        resolved = fetch_hls(channel_id, preferences.get(slug))
-        if not resolved:
-            continue
-        url, manifest, source_index = resolved
-        write_local_manifest(manifest_dir, slug, manifest)
-        if push(slug, url, manifest, token):
-            ok += 1
-            if preferences.get(slug) != source_index:
-                preferences[slug] = source_index
-                preferences_changed = True
-
-    if preferences_changed:
-        save_preferences(state_file, preferences)
-
-    print(f"pushed {ok}/{len(CHANNELS)}")
-    return 0 if ok else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

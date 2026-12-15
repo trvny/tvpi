@@ -2,9 +2,9 @@
 """Residential HLS relay for tvpi.
 
 TVP signs live HLS URLs for the IP that asked the API, and a request from a
-blocked IP can invalidate the token. This relay runs on the same Polish home
-connection as the pusher: it resolves each channel itself and streams every
-playlist and media segment through, so viewers never contact tvp.pl.
+blocked IP can invalidate the token. This relay runs on a Polish home
+connection: it resolves each channel itself and streams every playlist and
+media segment through, so viewers never contact tvp.pl.
 
 Public URLs carry no tokens. A channel is `/<slug>.m3u8`; everything below it
 is `/<slug>/p/<path relative to the channel's current tokenized directory>`,
@@ -12,8 +12,7 @@ joined onto the current token on every request, so a long session keeps
 playing after the relay re-resolves a fresh token. URIs outside that directory
 or with a query string get a short-lived id (`/<slug>/x/<id>`). Only https URLs
 on tvp.pl hosts are fetched by the relay itself; its upstream redirects are not
-followed. (Channel resolution reuses residential_push.fetch_hls, which talks to
-the TVP API exactly like the pusher does.)
+followed. (Channel resolution is tvp_hls.fetch_hls, which talks to the TVP API.)
 
 Expose it with a tunnel (for example cloudflared) pointing at the bound port.
 Media segments are sent with a public Cache-Control so a CDN in front (a
@@ -59,7 +58,7 @@ import urllib.request
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from residential_push import (
+from tvp_hls import (
     CHANNELS,
     HLS_ACCEPT,
     TVP_HEADERS,
@@ -253,7 +252,7 @@ class Channel:
         if resolved:
             _, manifest, index = resolved
             # A bare media playlist would be cached as a frozen window; refuse it so
-            # the Worker's channel probe fails and keeps the pushed-manifest path.
+            # the channel fails (503) instead of playing a stale window.
             if "#EXT-X-STREAM-INF" in manifest.upper():
                 base = manifest_base(manifest)
             if not base or not allowed_upstream(base):

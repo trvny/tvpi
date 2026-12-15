@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "scripts/residential_push.py"
+      - "scripts/tvp_hls.py"
       - "scripts/residential_relay.py"
       - "scripts/tvpi_selfhost.py"
       - "scripts/tvpi_selfhost_readme.txt"
@@ -14,7 +14,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "scripts/residential_push.py"
+      - "scripts/tvp_hls.py"
       - "scripts/residential_relay.py"
       - "scripts/tvpi_selfhost.py"
       - "scripts/tvpi_selfhost_readme.txt"
