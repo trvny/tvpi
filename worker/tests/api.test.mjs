@@ -110,12 +110,19 @@ test("private relay serves master, nested playlists, URI attributes and media on
   const head = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8", { method: "HEAD" }), env, ctx);
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");
+  assert.equal(hls.headers.get("cache-control"), "no-store", "master playlist is not edge-cached");
+  assert.equal(hls.headers.get("cloudflare-cdn-cache-control"), null);
   const nested = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/variant.m3u8"), env, ctx);
+  assert.equal(nested.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+  assert.equal(nested.headers.get("cloudflare-cdn-cache-control"),
+    "public, max-age=2, stale-while-revalidate=4");
   const body = await nested.text();
   assert.ok(body.includes('URI="' + ORIGIN + '/tvp1/x/abcdefgh"'));
   assert.ok(body.includes(ORIGIN + "/tvp1/p/segment.ts?tag=1"));
   const media = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/segment.ts?tag=1", { headers: { Range: "bytes=0-2" } }), env, ctx);
   assert.equal(media.status, 206);
+  assert.equal(media.headers.get("cloudflare-cdn-cache-control"), null,
+    "media segments keep their existing cache policy");
   assert.equal(media.headers.get("content-range"), "bytes 0-2/10");
   assert.equal(await media.text(), "abc");
   const m3u = await tvpi.fetch(new Request("https://tvpi.travny.workers.dev/tvp1.m3u"), env, ctx);

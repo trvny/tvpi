@@ -334,7 +334,20 @@ async function relayResponse(request: Request, env: Env, path: string, slug: str
       const value = upstream.headers.get(key);
       if (value) resultHeaders.set(key, value);
     }
-    if (!resultHeaders.has("cache-control") || playlist) resultHeaders.set("Cache-Control", "no-store");
+    if (playlist && !master) {
+      // Media playlists are the request-volume driver: every viewer polls
+      // them every few seconds. Let Workers Cache absorb the polls at the
+      // edge (2s fresh, brief stale-while-revalidate) so repeat polls do not
+      // invoke the Worker or the relay. Clients still revalidate every time
+      // (max-age=0), so player behavior is unchanged; the playlist window
+      // is far longer than 2s, so a 2s-old copy cannot stall playback.
+      // Master playlists and media segments keep their existing policy.
+      resultHeaders.set("Cache-Control", "public, max-age=0, must-revalidate");
+      resultHeaders.set("Cloudflare-CDN-Cache-Control",
+        "public, max-age=2, stale-while-revalidate=4");
+    } else if (!resultHeaders.has("cache-control") || playlist) {
+      resultHeaders.set("Cache-Control", "no-store");
+    }
     let body: BodyInit | null = null;
     if (request.method !== "HEAD") {
       if (playlist) {

@@ -7,6 +7,16 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "preview_urls": false,
+
+  // Workers Cache: Cloudflare checks the edge cache before invoking the
+  // Worker and honors the Cache-Control headers the Worker returns. Only
+  // responses the code marks cacheable are stored (relay media playlists,
+  // the channel catalog, discovery docs); everything else stays no-store
+  // and bypasses. Cache hits do not execute the Worker, which keeps
+  // playlist polling from eating the daily request budget.
+  "cache": {
+    "enabled": true
+  },
   "vpc_services": [
     { "binding": "RELAY", "service_id": "01a26cd7-0c25-7a52-86a6-219886615bd7" }
   ],
