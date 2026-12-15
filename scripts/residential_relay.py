@@ -809,6 +809,11 @@ word-break:break-all}}</style></head><body>
                 request = urllib.request.Request(upstream, headers=headers)
                 try:
                     res = open_upstream(request)
+                    # After a followed redirect, relative URIs in a playlist are
+                    # relative to where it was actually served from.
+                    final = getattr(res, "geturl", lambda: "")()
+                    if final and allowed_upstream(final):
+                        upstream = final
                 except urllib.error.HTTPError as exc:
                     if exc.code in (403, 410) and rel is not None and attempt == 0:
                         refreshed = channel.resolve(stale_base=base)

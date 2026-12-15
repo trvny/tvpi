@@ -327,6 +327,10 @@ class FakeResponse(io.BytesIO):
         self.headers = Message()
         self.headers["Content-Type"] = content_type
         self.headers["Content-Length"] = str(len(body))
+        self.url = ""
+
+    def geturl(self) -> str:
+        return self.url
 
 
 class FakeOpener:
@@ -343,8 +347,11 @@ class FakeOpener:
         if any(token in url for token in self.forbidden):
             raise urllib.error.HTTPError(url, 403, "Forbidden", Message(), None)
         if url.endswith(".m3u8"):
-            return FakeResponse(MEDIA.encode(), "application/vnd.apple.mpegurl")
-        return FakeResponse(b"\x00\x01segment", "video/mp4")
+            response = FakeResponse(MEDIA.encode(), "application/vnd.apple.mpegurl")
+        else:
+            response = FakeResponse(b"\x00\x01segment", "video/mp4")
+        response.url = url
+        return response
 
 
 class RedirectingOpener(FakeOpener):
@@ -424,6 +431,18 @@ class Redirects(RelayServerCase):
         self.assertEqual(status, 200)
         self.assertTrue(opener.urls[-1].endswith("/elsewhere/seg_2.m4s"))
         self.assertTrue(opener.urls[-1].startswith("https://"))
+
+    def test_redirected_playlist_is_rewritten_against_its_final_url(self) -> None:
+        self.use(lambda url: url.replace("/jitt/", "/relocated/dir/"))
+        self.get("/tvpinfo.m3u8")
+        status, _, body = self.get("/tvpinfo/p/jitt/media.m3u8")
+        self.assertEqual(status, 200)
+        text = body.decode()
+        # relative to /relocated/dir/ it is outside the playlist's own directory,
+        # so it must not be mapped onto the requested /p/jitt/ directory
+        self.assertNotIn("/tvpinfo/p/jitt/", text)
+        self.assertNotIn("/tvpinfo/p/segments/1/video-2/seg_1.m4s", text)
+        self.assertIn("/tvpinfo/p/relocated/dir/segments/1/video-2/seg_1.m4s", text)
 
     def test_redirect_to_a_foreign_host_is_not_followed(self) -> None:
         opener = self.use(lambda _url: "https://evil.example/seg.m4s")
