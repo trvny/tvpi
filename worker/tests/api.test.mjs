@@ -140,6 +140,8 @@ test("unknown media paths do not reach private relay; writes are rejected", asyn
   assert.equal(write.status, 405);
   const unknown = await tvpi.fetch(new Request(ORIGIN + "/unknown/p/segment.ts"), env, ctx);
   assert.equal(unknown.status, 404);
+  assert.equal(unknown.headers.get("cache-control"), "no-store",
+    "error responses must not be heuristically edge-cached");
   const invalid = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/encoded%5csegment.ts"), env, ctx);
   assert.equal(invalid.status, 404);
 });
