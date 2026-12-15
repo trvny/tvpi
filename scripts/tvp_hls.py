@@ -350,14 +350,9 @@ def fetch_live_ids() -> dict[str, str]:
     try:
         with urllib.request.urlopen(req, timeout=10) as res:
             return parse_live_ids(json.load(res).get("items"))
-    except (
-        urllib.error.URLError,
-        TimeoutError,
-        http.client.HTTPException,
-        json.JSONDecodeError,
-        AttributeError,
-    ) as exc:
-        print(f"live list failed: {exc}", file=sys.stderr)
+    except (OSError, http.client.HTTPException, ValueError, AttributeError) as exc:
+        # OSError: resets and timeouts while reading; ValueError: bad JSON/UTF-8.
+        print(f"live list failed: {exc!r}", file=sys.stderr)
         return {}
 
 

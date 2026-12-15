@@ -340,6 +340,24 @@ class LiveIdTests(unittest.TestCase):
         self.assertNotIn("tvpinfo", ids)
         self.assertEqual(tvp_hls.parse_live_ids({"items": []}), {})
 
+    def test_read_failures_mean_no_ids(self) -> None:
+        class Reply(io.BytesIO):
+            def __enter__(self) -> "Reply":
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                return None
+
+        for outcome in (
+            ConnectionResetError("reset"),
+            Reply(b"\xff\xfe not json"),
+            Reply(b"[]"),  # valid JSON of the wrong shape
+        ):
+            with mock.patch.object(
+                tvp_hls.urllib.request, "urlopen", side_effect=[outcome]
+            ):
+                self.assertEqual(tvp_hls.fetch_live_ids(), {})
+
     def test_live_ids_cache_and_retry(self) -> None:
         now = [0.0]
         calls: list[int] = []
@@ -398,11 +416,16 @@ class ChannelIdLookup(unittest.TestCase):
 
     def test_no_lookup_while_the_id_works(self) -> None:
         lookups: list[str] = []
+
+        def lookup(slug: str) -> str | None:
+            lookups.append(slug)
+            return "OTHER"
+
         channel = rr.Channel(
             "tvpsport",
             "OK",
             resolver=self.resolver_for("OK", []),
-            id_lookup=lambda slug: lookups.append(slug) or "OTHER",
+            id_lookup=lookup,
         )
         resolved(channel)
         self.assertEqual(lookups, [])
@@ -418,6 +441,31 @@ class ChannelIdLookup(unittest.TestCase):
         )
         self.assertIsNone(channel.resolve())
         self.assertEqual(calls, ["OLD", "NEW"])
+        self.assertEqual(channel.channel_id, "OLD")
+
+    def test_failing_lookup_does_not_break_resolve(self) -> None:
+        def broken(_slug: str) -> str | None:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")
+
+        channel = rr.Channel(
+            "tvpsport",
+            "OLD",
+            resolver=self.resolver_for("NOPE", []),
+            id_lookup=broken,
+        )
+        self.assertIsNone(channel.resolve())
+        self.assertEqual(channel.channel_id, "OLD")
+
+    def test_new_id_with_an_unusable_manifest_is_not_kept(self) -> None:
+        def resolve(channel_id: str, _preferred: int | None):
+            if channel_id == "NEW":  # parses, but a bare media playlist is refused
+                return BASE_B + "media.m3u8", MEDIA, 1
+            return None
+
+        channel = rr.Channel(
+            "tvpsport", "OLD", resolver=resolve, id_lookup=lambda _slug: "NEW"
+        )
+        self.assertIsNone(channel.resolve())
         self.assertEqual(channel.channel_id, "OLD")
 
     def test_same_id_from_the_list_is_not_retried(self) -> None:
