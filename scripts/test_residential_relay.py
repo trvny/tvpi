@@ -13,6 +13,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
@@ -326,6 +327,10 @@ class FakeResponse(io.BytesIO):
         self.headers = Message()
         self.headers["Content-Type"] = content_type
         self.headers["Content-Length"] = str(len(body))
+        self.url = ""
+
+    def geturl(self) -> str:
+        return self.url
 
 
 class FakeOpener:
@@ -342,8 +347,30 @@ class FakeOpener:
         if any(token in url for token in self.forbidden):
             raise urllib.error.HTTPError(url, 403, "Forbidden", Message(), None)
         if url.endswith(".m3u8"):
-            return FakeResponse(MEDIA.encode(), "application/vnd.apple.mpegurl")
-        return FakeResponse(b"\x00\x01segment", "video/mp4")
+            response = FakeResponse(MEDIA.encode(), "application/vnd.apple.mpegurl")
+        else:
+            response = FakeResponse(b"\x00\x01segment", "video/mp4")
+        response.url = url
+        return response
+
+
+class RedirectingOpener(FakeOpener):
+    """Answers URLs containing `jitt` with a redirect to `target(url)`."""
+
+    def __init__(self, target: Callable[[str], str], status: int = 307) -> None:
+        super().__init__(forbidden=())
+        self.target = target
+        self.status = status
+
+    def open(self, request: urllib.request.Request, timeout: float = 0):
+        if "jitt" in request.full_url:
+            self.urls.append(request.full_url)
+            headers = Message()
+            headers["Location"] = self.target(request.full_url)
+            raise urllib.error.HTTPError(
+                request.full_url, self.status, "Redirect", headers, None
+            )
+        return super().open(request, timeout)
 
 
 class RelayServerCase(unittest.TestCase):
@@ -376,6 +403,63 @@ class RelayServerCase(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             with exc:
                 return exc.code, dict(exc.headers), exc.read()
+
+
+class Redirects(RelayServerCase):
+    bases = [BASE_B]
+    forbidden = ()
+
+    def use(self, target: Callable[[str], str]) -> RedirectingOpener:
+        opener = RedirectingOpener(target)
+        patcher = mock.patch.object(rr, "OPENER", opener)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return opener
+
+    def test_follows_redirect_to_an_allowed_host(self) -> None:
+        opener = self.use(lambda url: url.replace("jitt", "final"))
+        self.get("/tvpinfo.m3u8")
+        status, _, body = self.get("/tvpinfo/p/jitt/seg_1.m4s")
+        self.assertEqual((status, body), (200, b"\x00\x01segment"))
+        self.assertEqual(len(opener.urls), 2)
+        self.assertTrue(opener.urls[1].endswith("/final/seg_1.m4s"))
+
+    def test_relative_location_is_resolved(self) -> None:
+        opener = self.use(lambda _url: "/elsewhere/seg_2.m4s")
+        self.get("/tvpinfo.m3u8")
+        status, _, _ = self.get("/tvpinfo/p/jitt/seg_1.m4s")
+        self.assertEqual(status, 200)
+        self.assertTrue(opener.urls[-1].endswith("/elsewhere/seg_2.m4s"))
+        self.assertTrue(opener.urls[-1].startswith("https://"))
+
+    def test_redirected_playlist_is_rewritten_against_its_final_url(self) -> None:
+        self.use(lambda url: url.replace("/jitt/", "/relocated/dir/"))
+        self.get("/tvpinfo.m3u8")
+        status, _, body = self.get("/tvpinfo/p/jitt/media.m3u8")
+        self.assertEqual(status, 200)
+        text = body.decode()
+        # relative to /relocated/dir/ it is outside the playlist's own directory,
+        # so it must not be mapped onto the requested /p/jitt/ directory
+        self.assertNotIn("/tvpinfo/p/jitt/", text)
+        self.assertNotIn("/tvpinfo/p/segments/1/video-2/seg_1.m4s", text)
+        self.assertIn("/tvpinfo/p/relocated/dir/segments/1/video-2/seg_1.m4s", text)
+
+    def test_redirect_to_a_foreign_host_is_not_followed(self) -> None:
+        opener = self.use(lambda _url: "https://evil.example/seg.m4s")
+        self.get("/tvpinfo.m3u8")
+        status, _, body = self.get("/tvpinfo/p/jitt/seg_1.m4s")
+        self.assertEqual((status, body), (502, b"upstream 307\n"))
+        self.assertFalse(any("evil.example" in url for url in opener.urls))
+
+    def test_redirect_loop_is_bounded(self) -> None:
+        opener = self.use(lambda url: url)
+        self.get("/tvpinfo.m3u8")
+        status, _, _ = self.get("/tvpinfo/p/jitt/seg_1.m4s")
+        self.assertEqual(status, 502)
+        self.assertEqual(
+            len([u for u in opener.urls if "jitt" in u]),
+            rr.MAX_UPSTREAM_REDIRECTS + 1,
+        )
 
 
 class Handler(RelayServerCase):
