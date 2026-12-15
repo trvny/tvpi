@@ -17,7 +17,7 @@ CHANNELS = {
     "tvp1": "399697",
     "tvp2": "399698",
     "tvpinfo": "399699",
-    "tvpsport": "399702",
+    "tvpsport": "3606260",
     "tvpdokument": "399721",
     "tvpnauka": "399722",
     "tvprozrywka": "399724",
