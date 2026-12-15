@@ -155,10 +155,17 @@ przepuszcza przez to łącze każdą playlistę i segment, więc widzowie
 skierowani do relaya nie łączą się z tvp.pl i nie mogą spalić tokenów.
 Publiczne adresy relaya nie zawierają tokenów (`/<slug>.m3u8`,
 `/<slug>/p/<ścieżka>`, `/<slug>/x/<id>`); pobierane jest tylko
-`https://*.tvp.pl`, a przekierowania z upstreamu nie są wykonywane. Relay connects privately through the existing Cloudflare Tunnel and the Worker's
-`RELAY` VPC Service binding (loopback port 8787). Public master playlists,
-variants, segments and keys use only `https://tvpi.bartek.lol`; no redirect
-to a second relay hostname. Set `TVPI_RELAY_PUBLIC_ORIGIN=https://tvpi.bartek.lol`
+`https://*.tvp.pl`, a przekierowania z upstreamu nie są wykonywane. Wszystko jest pod jednym hostem `https://tvpi.bartek.lol`, bez przekierowań na
+drugi. Master (`/<slug>.m3u8`) idzie przez Workera i jego binding `RELAY` (VPC
+Service, loopback 8787). Warianty, segmenty i klucze (`/<slug>/p/*`,
+`/<slug>/x/*`) omijają Workera: host ma w Cloudflare CNAME na tunel
+`tvpi-relay` (ingress `tvpi.bartek.lol` → `http://127.0.0.1:8787`), a trasy
+Workers bez skryptu dla tych ścieżek wyłączają Workera (Cache Rule cache'uje
+segmenty). Dzięki temu media nie liczą się do dziennego limitu requestów
+Workers (cache hit też się liczy, więc samo cache'owanie w Workerze nie
+pomaga). Trasy bez skryptu istnieją tylko w Cloudflare, nie w
+`wrangler.jsonc`: nowy kanał wymaga dwóch tras (`tvpi.bartek.lol/<slug>/p/*`
+i `/<slug>/x/*`) dodanych ręcznie. Set `TVPI_RELAY_PUBLIC_ORIGIN=https://tvpi.bartek.lol`
 or leave it unset. Legacy relay-generated playlist URLs are rebased by the Worker.
 If the relay is offline, the existing pushed-manifest and direct upstream
 fallback remains available; this does not guarantee playback. Każdy widz to

@@ -259,7 +259,11 @@ async function syncManifest(env: Env, slug: string, manifest: string | null): Pr
   }
 }
 
-// Existing residential relay, reached privately through its Tunnel VPC binding.
+// Residential relay, reached privately through its Tunnel VPC binding. On
+// tvpi.bartek.lol only master playlists get here: /<slug>/{p,x}/* are
+// no-script routes that skip the Worker and go straight to the tunnel (each
+// Worker request, cache hits included, counts against the daily quota). This
+// media path is the fallback for hosts without those routes, e.g. workers.dev.
 const RELAY_PRIVATE_ORIGIN = "http://127.0.0.1:8787";
 // Only accepted while decoding legacy relay output; never used as a fetch destination.
 const RELAY_LEGACY_ORIGIN = "https://tvpi-live.bartek.lol";
