@@ -452,7 +452,7 @@ export default {
               ...CHANNELS.map((c) => `/${c.slug}.m3u8  (302 → HLS manifest)`),
             ].join("\n") +
             "\n",
-          { status: 404, headers: { "Content-Type": "text/plain" } },
+          { status: 404, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } },
         );
 
       // /<slug>.m3u8 → 302 to the freshly resolved tokenized HLS manifest.
@@ -465,7 +465,7 @@ export default {
           log("error", { msg: "all sources exhausted", path, channels: ch.slug });
           return new Response("Could not fetch the stream URL.\n", {
             status: 503,
-            headers: { "Content-Type": "text/plain" },
+            headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" },
           });
         }
         return new Response(null, {
@@ -510,7 +510,7 @@ export default {
         });
         return new Response("Could not fetch any stream URLs.\n", {
           status: 503,
-          headers: { "Content-Type": "text/plain" },
+          headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" },
         });
       }
 
@@ -538,7 +538,7 @@ export default {
       log("error", { msg: "unhandled error", error: message, path: new URL(request.url).pathname });
       return new Response("Internal server error.\n", {
         status: 500,
-        headers: { "Content-Type": "text/plain" },
+        headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" },
       });
     }
   },
