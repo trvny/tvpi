@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import residential_relay as rr  # noqa: E402
+import tvp_hls  # noqa: E402
 
 ORIGIN = "https://relay.example"
 BASE_A = "https://cdn-a.tvp.pl/token/video/live/1/20261207/2/TOKEN_A/"
@@ -318,6 +319,117 @@ class Rewrite(unittest.TestCase):
         base, _ = resolved(channel, stale_base=base_a)  # already replaced
         self.assertEqual(base, BASE_B)
         self.assertEqual(len(resolver.calls), 2)
+
+
+class LiveIdTests(unittest.TestCase):
+    LIST = [
+        {"id": 399697, "title": "TVP 1"},
+        {"id": 3606260, "title": "TVP  sport "},
+        {"id": 399725, "title": "TVP HISTORIA 2"},
+        {"id": 399703, "title": "TVP HISTORIA"},
+        {"id": 5, "title": "Not ours"},
+        {"title": "no id"},
+        "junk",
+    ]
+
+    def test_parse_matches_titles_exactly(self) -> None:
+        ids = tvp_hls.parse_live_ids(self.LIST)
+        self.assertEqual(ids["tvp1"], "399697")
+        self.assertEqual(ids["tvpsport"], "3606260")  # case and spacing ignored
+        self.assertEqual(ids["tvphistoria"], "399703")  # not "TVP HISTORIA 2"
+        self.assertNotIn("tvpinfo", ids)
+        self.assertEqual(tvp_hls.parse_live_ids({"items": []}), {})
+
+    def test_live_ids_cache_and_retry(self) -> None:
+        now = [0.0]
+        calls: list[int] = []
+        answers = [{}, {"tvpsport": "NEW"}]
+
+        def fetch() -> dict[str, str]:
+            calls.append(1)
+            return answers[min(len(calls) - 1, len(answers) - 1)]
+
+        live = tvp_hls.LiveIds(fetch, ttl=600, retry=60, clock=lambda: now[0])
+        self.assertIsNone(live.get("tvpsport"))
+        self.assertIsNone(live.get("tvpsport"))  # failed fetch is not repeated at once
+        self.assertEqual(len(calls), 1)
+        now[0] = 61.0  # failures are retried after `retry`
+        self.assertEqual(live.get("tvpsport"), "NEW")
+        now[0] = 500.0  # a good answer is kept for `ttl`
+        self.assertEqual(live.get("tvpsport"), "NEW")
+        self.assertEqual(len(calls), 2)
+        now[0] = 700.0
+        live.get("tvpsport")
+        self.assertEqual(len(calls), 3)
+
+
+class ChannelIdLookup(unittest.TestCase):
+    @staticmethod
+    def resolver_for(good: str, calls: list[str]):
+        def resolve(channel_id: str, _preferred: int | None):
+            calls.append(channel_id)
+            if channel_id != good:
+                return None
+            return BASE_B + "master.m3u8", master_for(BASE_B), 1
+
+        return resolve
+
+    def test_moved_channel_is_found_by_title(self) -> None:
+        calls: list[str] = []
+        lookups: list[str] = []
+
+        def lookup(slug: str) -> str | None:
+            lookups.append(slug)
+            return "NEW"
+
+        channel = rr.Channel(
+            "tvpsport",
+            "OLD",
+            resolver=self.resolver_for("NEW", calls),
+            id_lookup=lookup,
+        )
+        self.assertEqual(resolved(channel)[0], BASE_B)
+        self.assertEqual(calls, ["OLD", "NEW"])
+        self.assertEqual(channel.channel_id, "NEW")
+        self.assertEqual(lookups, ["tvpsport"])
+        # from now on it resolves directly with the new id
+        resolved(channel, stale_base=BASE_B)
+        self.assertEqual(calls[2:], ["NEW"])
+
+    def test_no_lookup_while_the_id_works(self) -> None:
+        lookups: list[str] = []
+        channel = rr.Channel(
+            "tvpsport",
+            "OK",
+            resolver=self.resolver_for("OK", []),
+            id_lookup=lambda slug: lookups.append(slug) or "OTHER",
+        )
+        resolved(channel)
+        self.assertEqual(lookups, [])
+        self.assertEqual(channel.channel_id, "OK")
+
+    def test_new_id_is_kept_only_if_it_resolves(self) -> None:
+        calls: list[str] = []
+        channel = rr.Channel(
+            "tvpsport",
+            "OLD",
+            resolver=self.resolver_for("NOPE", calls),
+            id_lookup=lambda _slug: "NEW",
+        )
+        self.assertIsNone(channel.resolve())
+        self.assertEqual(calls, ["OLD", "NEW"])
+        self.assertEqual(channel.channel_id, "OLD")
+
+    def test_same_id_from_the_list_is_not_retried(self) -> None:
+        calls: list[str] = []
+        channel = rr.Channel(
+            "tvpsport",
+            "OLD",
+            resolver=self.resolver_for("NOPE", calls),
+            id_lookup=lambda _slug: "OLD",
+        )
+        self.assertIsNone(channel.resolve())
+        self.assertEqual(calls, ["OLD"])
 
 
 class FakeResponse(io.BytesIO):
