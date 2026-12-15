@@ -9,9 +9,12 @@ import http.client
 import json
 import re
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 
 CHANNELS = {
     "tvp1": "399697",
@@ -23,6 +26,22 @@ CHANNELS = {
     "tvprozrywka": "399724",
     "tvphistoria": "399703",
     "tvpmuzyka": "2999109",
+}
+
+# TVP moves channels to new product ids without notice (TVP Sport, December
+# 2026: 399702 -> 3606260, then 503 for days). The live channel list names
+# every id, so a channel that stops resolving can be found again by title.
+LIVES_URL = "https://vod.tvp.pl/api/products/lives?platform=BROWSER"
+LIVE_TITLES = {
+    "tvp1": "TVP 1",
+    "tvp2": "TVP 2",
+    "tvpinfo": "TVP INFO",
+    "tvpsport": "TVP SPORT",
+    "tvpdokument": "TVP DOKUMENT",
+    "tvpnauka": "TVP NAUKA",
+    "tvprozrywka": "TVP ROZRYWKA",
+    "tvphistoria": "TVP HISTORIA",
+    "tvpmuzyka": "TVP MUZYKA I KONCERTY",
 }
 
 TVP_API_URL = (
@@ -304,6 +323,68 @@ def source_candidates(sources: list[object]) -> list[tuple[int, str]]:
         seen.add(url)
         candidates.append((index, url))
     return candidates
+
+
+def _title_key(title: object) -> str:
+    return " ".join(str(title).upper().split())
+
+
+def parse_live_ids(items: object) -> dict[str, str]:
+    """slug -> product id for every channel the live list names exactly."""
+    by_title: dict[str, str] = {}
+    if not isinstance(items, list):
+        return {}
+    for item in items:
+        if isinstance(item, dict) and item.get("id") is not None and item.get("title"):
+            by_title.setdefault(_title_key(item["title"]), str(item["id"]))
+    return {
+        slug: by_title[_title_key(title)]
+        for slug, title in LIVE_TITLES.items()
+        if _title_key(title) in by_title
+    }
+
+
+def fetch_live_ids() -> dict[str, str]:
+    """Current ids from TVP's live list; {} when it cannot be read."""
+    req = urllib.request.Request(LIVES_URL, headers=TVP_HEADERS)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as res:
+            return parse_live_ids(json.load(res).get("items"))
+    except (OSError, http.client.HTTPException, ValueError, AttributeError) as exc:
+        # OSError: resets and timeouts while reading; ValueError: bad JSON/UTF-8.
+        print(f"live list failed: {exc!r}", file=sys.stderr)
+        return {}
+
+
+class LiveIds:
+    """slug -> id from the live list, shared by all channels and cached.
+
+    One fetch serves every channel that fails at once (a TVP outage must not
+    become nine list requests); a failed fetch is retried sooner than a good one.
+    """
+
+    def __init__(
+        self,
+        fetch: Callable[[], dict[str, str]] = fetch_live_ids,
+        ttl: float = 600.0,
+        retry: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._fetch = fetch
+        self._ttl = ttl
+        self._retry = retry
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._ids: dict[str, str] = {}
+        self._expires = float("-inf")
+
+    def get(self, slug: str) -> str | None:
+        with self._lock:
+            now = self._clock()
+            if now >= self._expires:
+                self._ids = self._fetch()
+                self._expires = now + (self._ttl if self._ids else self._retry)
+            return self._ids.get(slug)
 
 
 def fetch_hls(

@@ -160,6 +160,11 @@ segmenty z `/p/` (200 z `Content-Length`) idą z
 CDN na hoście tunelu, która pomija `.m3u8` i respektuje nagłówki z originu,
 obsługuje wtedy powtórki bez domowego uploadu.
 
+Gdy TVP przeniesie kanał pod nowe id produktu (tak było z TVP Sport), relay
+przestaje go rozwiązywać i raz na 10 minut szuka nowego id po nazwie na liście
+`vod.tvp.pl/api/products/lives`. Nowe id zapamiętuje dopiero wtedy, gdy kanał
+faktycznie się z nim rozwiąże (`LIVE_TITLES` w `scripts/tvp_hls.py`).
+
 ## Konfiguracja
 
 Potrzebne jest konto Cloudflare i komputer na **polskim łączu domowym**, włączony

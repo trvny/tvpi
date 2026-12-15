@@ -64,6 +64,7 @@ from tvp_hls import (
     HLS_ACCEPT,
     TVP_HEADERS,
     URI_ATTRIBUTE_RE,
+    LiveIds,
     fetch_hls,
 )
 
@@ -213,11 +214,16 @@ class Channel:
     """Current tokenized location of one channel, refreshed on demand."""
 
     def __init__(
-        self, slug: str, channel_id: str, resolver: Resolver = fetch_hls
+        self,
+        slug: str,
+        channel_id: str,
+        resolver: Resolver = fetch_hls,
+        id_lookup: Callable[[str], str | None] | None = None,
     ) -> None:
         self.slug = slug
         self.channel_id = channel_id
         self._resolver = resolver
+        self._id_lookup = id_lookup
         self._state_lock = threading.Lock()  # guards fields below; never held on I/O
         self._refresh_lock = threading.Lock()  # one resolver call at a time
         self.source_index: int | None = None
@@ -269,13 +275,36 @@ class Channel:
         finally:
             self._refresh_lock.release()
 
-    def _refresh(self, drop_on_failure: bool) -> tuple[str, str] | None:
-        """Call the resolver; caller holds _refresh_lock."""
+    def _lookup_id(self) -> str | None:
+        if self._id_lookup is None:
+            return None
         try:
-            resolved = self._resolver(self.channel_id, self.source_index)
+            return self._id_lookup(self.slug)
+        except Exception as exc:  # noqa: BLE001 - never let a lookup break resolve()
+            print(f"[{self.slug}] id lookup failed: {exc!r}", file=sys.stderr)
+            return None
+
+    def _call_resolver(
+        self, channel_id: str, preferred: int | None
+    ) -> tuple[str, str, int] | None:
+        try:
+            return self._resolver(channel_id, preferred)
         except Exception as exc:  # noqa: BLE001 - e.g. IncompleteRead from the API
             print(f"[{self.slug}] resolve failed: {exc!r}", file=sys.stderr)
-            resolved = None
+            return None
+
+    def _refresh(self, drop_on_failure: bool) -> tuple[str, str] | None:
+        """Call the resolver; caller holds _refresh_lock."""
+        resolved = self._call_resolver(self.channel_id, self.source_index)
+        new_id: str | None = None
+        if resolved is None and self._id_lookup is not None:
+            # TVP may have moved the channel to a new product id: ask the live
+            # list by title. The new id is kept only once its manifest has passed
+            # the checks below, so a bad answer never costs us the old id.
+            candidate = self._lookup_id()
+            if candidate and candidate != self.channel_id:
+                resolved = self._call_resolver(candidate, None)
+                new_id = candidate if resolved is not None else None
         base: str | None = None
         manifest, index = "", 0
         if resolved:
@@ -299,6 +328,12 @@ class Channel:
                         time.monotonic() - RESOLVE_TTL_SECONDS + REFRESH_RETRY_SECONDS
                     )
                 return None
+            if new_id is not None:
+                print(
+                    f"[{self.slug}] product id {self.channel_id} -> {new_id}",
+                    file=sys.stderr,
+                )
+                self.channel_id = new_id
             # Sticky source: variants and segment numbering stay stable mid-session.
             self.source_index = index
             self.base = base
@@ -447,8 +482,10 @@ class Relay:
         self.links: dict[str, str] = {}
         # False: only loopback/private peers (the tunnel arrives via loopback).
         self.allow_public_peers = True
+        live_ids = LiveIds()
         self.channels = channels or {
-            slug: Channel(slug, channel_id) for slug, channel_id in CHANNELS.items()
+            slug: Channel(slug, channel_id, id_lookup=live_ids.get)
+            for slug, channel_id in CHANNELS.items()
         }
         self.slots = threading.BoundedSemaphore(max_streams)
         # Playlists get their own small pool: never starved by throttled segments,
