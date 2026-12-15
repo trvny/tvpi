@@ -11,8 +11,9 @@ is `/<slug>/p/<path relative to the channel's current tokenized directory>`,
 joined onto the current token on every request, so a long session keeps
 playing after the relay re-resolves a fresh token. URIs outside that directory
 or with a query string get a short-lived id (`/<slug>/x/<id>`). Only https URLs
-on tvp.pl hosts are fetched by the relay itself; its upstream redirects are not
-followed. (Channel resolution is tvp_hls.fetch_hls, which talks to the TVP API.)
+on tvp.pl hosts (and TVP Sport's *.cdn.emitel.pl) are fetched by the relay
+itself; its upstream redirects are not followed. (Channel resolution is
+tvp_hls.fetch_hls, which talks to the TVP API.)
 
 Expose it with a tunnel (for example cloudflared) pointing at the bound port.
 Media segments are sent with a public Cache-Control so a CDN in front (a
@@ -107,14 +108,16 @@ Resolver = Callable[[str, "int | None"], "tuple[str, str, int] | None"]
 
 
 def allowed_upstream(url: str) -> bool:
-    """Only https URLs on tvp.pl or its subdomains."""
+    """Only https URLs on tvp.pl, or on TVP Sport's CDN (*.cdn.emitel.pl)."""
     try:
         parsed = urllib.parse.urlsplit(url)
     except ValueError:
         return False
     host = (parsed.hostname or "").lower()
     return parsed.scheme == "https" and (
-        host == "tvp.pl" or host.endswith(".tvp.pl")
+        host == "tvp.pl"
+        or host.endswith(".tvp.pl")
+        or host.endswith(".cdn.emitel.pl")
     )
 
 

@@ -84,6 +84,13 @@ class PathRules(unittest.TestCase):
         self.assertFalse(rr.allowed_upstream("https://eviltvp.pl/a"))
         self.assertFalse(rr.allowed_upstream("https://tvp.pl.evil.com/a"))
         self.assertFalse(rr.allowed_upstream("https://127.0.0.1/a"))
+        # TVP Sport streams from the Emitel CDN; only that subtree is allowed
+        self.assertTrue(rr.allowed_upstream("https://edge08.cdn.emitel.pl/bpk-tv/a.m3u8"))
+        self.assertTrue(rr.allowed_upstream("https://rr.cdn.emitel.pl/bpk-tv/a.m3u8"))
+        self.assertFalse(rr.allowed_upstream("https://emitel.pl/a"))
+        self.assertFalse(rr.allowed_upstream("https://www.emitel.pl/a"))
+        self.assertFalse(rr.allowed_upstream("https://cdn.emitel.pl.evil.com/a"))
+        self.assertFalse(rr.allowed_upstream("http://rr.cdn.emitel.pl/a"))
 
     def test_safe_relative_path(self) -> None:
         self.assertTrue(rr.safe_relative_path("segments/1/video-2/seg_1.m4s"))

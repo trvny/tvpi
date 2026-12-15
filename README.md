@@ -128,7 +128,7 @@ przepuszcza przez to łącze każdą playlistę i segment, więc widzowie
 skierowani do relaya nie łączą się z tvp.pl i nie mogą spalić tokenów.
 Publiczne adresy relaya nie zawierają tokenów (`/<slug>.m3u8`,
 `/<slug>/p/<ścieżka>`, `/<slug>/x/<id>`); pobierane jest tylko
-`https://*.tvp.pl`, a przekierowania z upstreamu nie są wykonywane. Wszystko jest pod jednym hostem `https://tvpi.bartek.lol`, bez przekierowań na
+`https://*.tvp.pl` (oraz `https://*.cdn.emitel.pl`, skąd gra TVP Sport), a przekierowania z upstreamu nie są wykonywane. Wszystko jest pod jednym hostem `https://tvpi.bartek.lol`, bez przekierowań na
 drugi. Master (`/<slug>.m3u8`) idzie przez Workera i jego binding `RELAY` (VPC
 Service, loopback 8787). Warianty, segmenty i klucze (`/<slug>/p/*`,
 `/<slug>/x/*`) omijają Workera: host ma w Cloudflare CNAME na tunel
