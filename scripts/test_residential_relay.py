@@ -4,6 +4,7 @@ Run: python -m unittest scripts/test_residential_relay.py
 """
 from __future__ import annotations
 
+import contextlib
 import gzip
 import io
 import os
@@ -321,19 +322,20 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(len(resolver.calls), 2)
 
 
-class LiveIdTests(unittest.TestCase):
-    LIST = [
-        {"id": 399697, "title": "TVP 1"},
-        {"id": 3606260, "title": "TVP  sport "},
-        {"id": 399725, "title": "TVP HISTORIA 2"},
-        {"id": 399703, "title": "TVP HISTORIA"},
-        {"id": 5, "title": "Not ours"},
-        {"title": "no id"},
-        "junk",
-    ]
+LIVE_LIST = [
+    {"id": 399697, "title": "TVP 1"},
+    {"id": 3606260, "title": "TVP  sport "},
+    {"id": 399725, "title": "TVP HISTORIA 2"},
+    {"id": 399703, "title": "TVP HISTORIA"},
+    {"id": 5, "title": "Not ours"},
+    {"title": "no id"},
+    "junk",
+]
 
+
+class LiveIdTests(unittest.TestCase):
     def test_parse_matches_titles_exactly(self) -> None:
-        ids = tvp_hls.parse_live_ids(self.LIST)
+        ids = tvp_hls.parse_live_ids(LIVE_LIST)
         self.assertEqual(ids["tvp1"], "399697")
         self.assertEqual(ids["tvpsport"], "3606260")  # case and spacing ignored
         self.assertEqual(ids["tvphistoria"], "399703")  # not "TVP HISTORIA 2"
@@ -341,17 +343,10 @@ class LiveIdTests(unittest.TestCase):
         self.assertEqual(tvp_hls.parse_live_ids({"items": []}), {})
 
     def test_read_failures_mean_no_ids(self) -> None:
-        class Reply(io.BytesIO):
-            def __enter__(self) -> "Reply":
-                return self
-
-            def __exit__(self, *_exc: object) -> None:
-                return None
-
         for outcome in (
             ConnectionResetError("reset"),
-            Reply(b"\xff\xfe not json"),
-            Reply(b"[]"),  # valid JSON of the wrong shape
+            contextlib.nullcontext(io.BytesIO(b"\xff\xfe not json")),
+            contextlib.nullcontext(io.BytesIO(b"[]")),  # JSON of the wrong shape
         ):
             with mock.patch.object(
                 tvp_hls.urllib.request, "urlopen", side_effect=[outcome]
