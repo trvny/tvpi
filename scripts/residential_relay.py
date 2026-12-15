@@ -12,8 +12,8 @@ joined onto the current token on every request, so a long session keeps
 playing after the relay re-resolves a fresh token. URIs outside that directory
 or with a query string get a short-lived id (`/<slug>/x/<id>`). Only https URLs
 on tvp.pl hosts (and TVP Sport's *.cdn.emitel.pl) are fetched by the relay
-itself; its upstream redirects are not followed. (Channel resolution is
-tvp_hls.fetch_hls, which talks to the TVP API.)
+itself; upstream redirects are followed at most twice, and only to such hosts.
+(Channel resolution is tvp_hls.fetch_hls, which talks to the TVP API.)
 
 Expose it with a tunnel (for example cloudflared) pointing at the bound port.
 Media segments are sent with a public Cache-Control so a CDN in front (a
@@ -181,6 +181,32 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 OPENER = urllib.request.build_opener(_NoRedirect)
+
+# Emitel packages the live edge just in time and answers those segments with a
+# 307 to the same edge host. Follow that, but only a couple of hops and only to
+# URLs the allowlist accepts; anything else surfaces as the 3xx error.
+MAX_UPSTREAM_REDIRECTS = 2
+REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+def open_upstream(request: urllib.request.Request):  # noqa: ANN201
+    for hop in range(MAX_UPSTREAM_REDIRECTS + 1):
+        try:
+            return OPENER.open(request, timeout=UPSTREAM_TIMEOUT_SECONDS)
+        except urllib.error.HTTPError as exc:
+            location = exc.headers.get("Location") if exc.headers else None
+            target = (
+                urllib.parse.urljoin(request.full_url, location) if location else ""
+            )
+            if (
+                exc.code not in REDIRECT_STATUSES
+                or hop == MAX_UPSTREAM_REDIRECTS
+                or not allowed_upstream(target)
+            ):
+                raise
+            exc.close()
+            request = urllib.request.Request(target, headers=dict(request.headers))
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 class Channel:
@@ -782,7 +808,7 @@ word-break:break-all}}</style></head><body>
                     headers["Range"] = self.headers["Range"]
                 request = urllib.request.Request(upstream, headers=headers)
                 try:
-                    res = OPENER.open(request, timeout=UPSTREAM_TIMEOUT_SECONDS)
+                    res = open_upstream(request)
                 except urllib.error.HTTPError as exc:
                     if exc.code in (403, 410) and rel is not None and attempt == 0:
                         refreshed = channel.resolve(stale_base=base)
