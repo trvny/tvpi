@@ -11,9 +11,10 @@
   // Workers Cache: Cloudflare checks the edge cache before invoking the
   // Worker and honors the Cache-Control headers the Worker returns. Only
   // responses the code marks cacheable are stored (relay media playlists,
-  // the channel catalog, discovery docs); everything else stays no-store
-  // and bypasses. Cache hits do not execute the Worker, which keeps
-  // playlist polling from eating the daily request budget.
+  // the channel catalog, discovery docs); everything else bypasses via
+  // no-store / Cloudflare-CDN-Cache-Control: no-store. Cache hits offload
+  // the residential relay and save Worker CPU, but they still count
+  // against the daily request allowance at the same rate as invocations.
   "cache": {
     "enabled": true
   },

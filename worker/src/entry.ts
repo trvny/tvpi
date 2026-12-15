@@ -336,17 +336,26 @@ async function relayResponse(request: Request, env: Env, path: string, slug: str
     }
     if (playlist && !master) {
       // Media playlists are the request-volume driver: every viewer polls
-      // them every few seconds. Let Workers Cache absorb the polls at the
-      // edge (2s fresh, brief stale-while-revalidate) so repeat polls do not
-      // invoke the Worker or the relay. Clients still revalidate every time
-      // (max-age=0), so player behavior is unchanged; the playlist window
-      // is far longer than 2s, so a 2s-old copy cannot stall playback.
-      // Master playlists and media segments keep their existing policy.
+      // them every few seconds. Let Workers Cache absorb repeat polls at
+      // the edge (2s fresh, brief stale-while-revalidate) so they do not
+      // reach the residential relay. This offloads the relay and saves
+      // Worker CPU; it does not reduce the daily request allowance, since
+      // cache-served requests count the same as invocations. Clients still
+      // revalidate every time (max-age=0), so player behavior is unchanged;
+      // the playlist window is far longer than 2s, so a 2s-old copy cannot
+      // stall playback.
       resultHeaders.set("Cache-Control", "public, max-age=0, must-revalidate");
       resultHeaders.set("Cloudflare-CDN-Cache-Control",
         "public, max-age=2, stale-while-revalidate=4");
-    } else if (!resultHeaders.has("cache-control") || playlist) {
-      resultHeaders.set("Cache-Control", "no-store");
+    } else {
+      if (!resultHeaders.has("cache-control") || playlist) {
+        resultHeaders.set("Cache-Control", "no-store");
+      }
+      // Segments keep the relay's client-facing Cache-Control (complete
+      // segments are public, max-age=600), but must not enter Workers
+      // Cache as a side effect of enabling it: Range/206 and key responses
+      // are not safe to replay from the edge without a deliberate design.
+      resultHeaders.set("Cloudflare-CDN-Cache-Control", "no-store");
     }
     let body: BodyInit | null = null;
     if (request.method !== "HEAD") {
