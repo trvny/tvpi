@@ -11,8 +11,9 @@ is `/<slug>/p/<path relative to the channel's current tokenized directory>`,
 joined onto the current token on every request, so a long session keeps
 playing after the relay re-resolves a fresh token. URIs outside that directory
 or with a query string get a short-lived id (`/<slug>/x/<id>`). Only https URLs
-on tvp.pl hosts (and TVP Sport's *.cdn.emitel.pl) are fetched by the relay itself; its upstream redirects are not
-followed. (Channel resolution is tvp_hls.fetch_hls, which talks to the TVP API.)
+on tvp.pl hosts (and TVP Sport's *.cdn.emitel.pl) are fetched by the relay
+itself; its upstream redirects are not followed. (Channel resolution is
+tvp_hls.fetch_hls, which talks to the TVP API.)
 
 Expose it with a tunnel (for example cloudflared) pointing at the bound port.
 Media segments are sent with a public Cache-Control so a CDN in front (a
