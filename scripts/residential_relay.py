@@ -411,8 +411,9 @@ class Relay:
         max_variant_kbps: int = 0,
     ) -> None:
         # Empty: root-relative URIs (`/<slug>/p/...`), so one playlist serves every
-        # host a viewer used (LAN IP, localhost, quick tunnel). Set it only when
-        # players arrive through a redirect from elsewhere (the Worker's 302).
+        # host a viewer used (LAN IP, localhost, quick tunnel, tvpi.bartek.lol via
+        # the named tunnel). Set it only when players reach the relay under a
+        # different host than the one in their playlist URL (e.g. after a redirect).
         self.public_origin = (public_origin or "").rstrip("/")
         # Shown on the status page to local viewers; filled in by the launcher.
         self.links: dict[str, str] = {}

@@ -6,6 +6,14 @@
   "compatibility_date": "2026-11-24",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+
+  // A route, not a Custom Domain: the hostname's DNS is a CNAME to the
+  // tvpi-relay tunnel (ingress tvpi.bartek.lol -> http://127.0.0.1:8787).
+  // Per channel slug, no-script routes tvpi.bartek.lol/<slug>/p/* and
+  // /<slug>/x/* make Cloudflare skip this Worker for media. They exist only in
+  // Cloudflare (a route without a Worker cannot be declared here): a new
+  // channel needs its two routes added by hand.
+  "routes": [{ "pattern": "tvpi.bartek.lol/*", "zone_name": "bartek.lol" }],
   "preview_urls": false,
 
   // Workers Cache: Cloudflare checks the edge cache before invoking the
