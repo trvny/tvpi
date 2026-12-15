@@ -5,35 +5,13 @@ import tvpi from "../src/entry.ts";
 const ORIGIN = "https://tvpi.bartek.lol";
 const ctx = { waitUntil() {} };
 
+// The Worker has no storage bindings any more: only the optional private relay.
 function environment() {
-  const now = Date.now();
-  const timestamps = new Map([
-    ["tvp1", now - 60_000],
-    ["tvp2", now - 20 * 60_000],
-    ["tvpinfo", now + 60_000],
-  ]);
-  const calls = { head: 0, get: 0, lastGetKey: null };
-  const env = { MIRROR: {
-    async head(key) {
-      calls.head++;
-      const slug = key.replace("manifests/", "").replace(".m3u8", "");
-      if (slug === "tvpsport") throw new Error("R2 transient failure");
-      if (!timestamps.has(slug)) return null;
-      return { customMetadata: { ts: String(timestamps.get(slug)) } };
-    },
-    async get(key) {
-      calls.get++;
-      calls.lastGetKey = key;
-      assert.equal(key, "manifests/tvp1.m3u8");
-      return { customMetadata: { ts: String(now - 60_000) },
-        text: async () => "#EXTM3U\\n#EXT-X-VERSION:3\\n" };
-    },
-  }};
-  return { env, calls };
+  return { env: {} };
 }
 
 test("GET/HEAD channel catalog exposes stable endpoints and no signed URLs", async () => {
-  const { env, calls } = environment();
+  const { env } = environment();
   const res = await tvpi.fetch(new Request(ORIGIN + "/api/channels"), env, ctx);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
@@ -45,45 +23,18 @@ test("GET/HEAD channel catalog exposes stable endpoints and no signed URLs", asy
   const head = await tvpi.fetch(new Request(ORIGIN + "/api/channels", { method: "HEAD" }), env, ctx);
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");
-  assert.equal(calls.head, 0);
 });
 
-test("GET status describes manifest freshness without claiming playback", async () => {
-  const { env, calls } = environment();
-  const res = await tvpi.fetch(new Request(ORIGIN + "/api/status"), env, ctx);
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("cache-control"), "no-store");
-  const data = await res.json();
-  assert.match(data.meaning, /playback not verified/);
-  assert.equal(data.channels.length, 9);
-  const by = new Map(data.channels.map(ch => [ch.slug, ch.manifest]));
-  assert.equal(by.get("tvp1"), "fresh");
-  assert.equal(by.get("tvp2"), "stale");
-  assert.equal(by.get("tvpinfo"), "stale");
-  assert.equal(by.get("tvpsport"), "unknown");
-  assert.equal(by.get("tvpdokument"), "missing");
-  assert.equal(calls.head, 9);
-  const head = await tvpi.fetch(new Request(ORIGIN + "/api/status", { method: "HEAD" }), env, ctx);
-  assert.equal(head.status, 200);
-  assert.equal(await head.text(), "");
-  assert.equal(calls.head, 9, "HEAD does not read R2");
-});
-
-test("legacy playlist and normalized manifest still share the catalog", async () => {
-  const { env, calls } = environment();
+test("combined playlist shares the catalog", async () => {
+  const { env } = environment();
   const playlist = await tvpi.fetch(new Request(ORIGIN + "/playlist.m3u"), env, ctx);
   assert.equal(playlist.status, 200);
   const body = await playlist.text();
   assert.equal(body.split("#EXTINF:").length - 1, 9);
-  const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
-  assert.equal(hls.status, 200);
-  assert.equal(hls.headers.get("x-manifest"), "normalized");
-  assert.equal(calls.lastGetKey, "manifests/tvp1.m3u8");
-  assert.match(await hls.text(), /#EXTM3U/);
 });
 
 test("private relay serves master, nested playlists, URI attributes and media on the canonical host", async () => {
-  const { env, calls } = environment();
+  const { env } = environment();
   const requests = [];
   env.RELAY = { async fetch(url, init) {
     requests.push({ url, init });
@@ -130,7 +81,6 @@ test("private relay serves master, nested playlists, URI attributes and media on
   const m3u = await tvpi.fetch(new Request("https://tvpi.travny.workers.dev/tvp1.m3u"), env, ctx);
   assert.ok((await m3u.text()).includes(ORIGIN + "/tvp1.m3u8"));
   assert.equal(requests.length, 4);
-  assert.equal(calls.get, 0);
 });
 
 test("unknown media paths do not reach private relay; writes are rejected", async () => {
@@ -156,18 +106,35 @@ test("relay refuses external and cross-channel playlist URIs", async () => {
   }
 });
 
-test("unavailable relay preserves the existing pushed-manifest fallback", async () => {
-  const { env } = environment();
-  env.RELAY = { async fetch() { throw new Error("offline"); } };
-  const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
-  assert.equal(hls.status, 200);
-  assert.equal(hls.headers.get("x-source"), "push-manifest");
-  const media = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/segment.ts"), env, ctx);
-  assert.equal(media.status, 503);
+test("offline relay returns an honest 503, never a stale manifest or a redirect", async () => {
+  for (const relay of [undefined, { async fetch() { throw new Error("offline"); } }]) {
+    const { env } = environment();
+    if (relay) env.RELAY = relay;
+    const hls = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
+    assert.equal(hls.status, 503);
+    assert.equal(hls.headers.get("location"), null);
+    assert.equal(hls.headers.get("x-source"), null);
+    assert.equal(hls.headers.get("cache-control"), "no-store");
+    assert.equal(hls.headers.get("retry-after"), "10");
+    const head = await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8", { method: "HEAD" }), env, ctx);
+    assert.equal(head.status, 503);
+    assert.equal(await head.text(), "");
+    const media = await tvpi.fetch(new Request(ORIGIN + "/tvp1/p/segment.ts"), env, ctx);
+    assert.equal(media.status, 503);
+  }
 });
 
-test("public discovery catalogs are readable without storage and exclude maintenance routes", async () => {
-  const { env, calls } = environment();
+test("removed push, status and unknown routes are plain 404s", async () => {
+  const { env } = environment();
+  for (const [method, path] of [["POST", "/push/tvp1"], ["GET", "/api/status"], ["GET", "/nothing"], ["GET", "/unknown.m3u8"]]) {
+    const response = await tvpi.fetch(new Request(ORIGIN + path, { method }), env, ctx);
+    assert.equal(response.status, 404, method + " " + path);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  }
+});
+
+test("public discovery catalogs are readable without storage and list only the public API", async () => {
+  const { env } = environment();
   const catalogPath = "/.well-known/api-catalog";
   const catalog = await tvpi.fetch(new Request(ORIGIN + catalogPath), env, ctx);
   assert.equal(catalog.status, 200);
@@ -176,9 +143,8 @@ test("public discovery catalogs are readable without storage and exclude mainten
   const linkset = (await catalog.json()).linkset;
   const openapi = await tvpi.fetch(new Request(ORIGIN + "/openapi.json"), env, ctx);
   const spec = await openapi.json();
-  assert.deepEqual(Object.keys(spec.paths), ["/api/channels", "/api/status", "/playlist.m3u"]);
+  assert.deepEqual(Object.keys(spec.paths), ["/api/channels", "/playlist.m3u"]);
   assert.deepEqual(linkset.map(e => e.anchor), Object.keys(spec.paths).map(p => ORIGIN + p));
-  assert.match(spec.paths["/api/status"].get.description, /does not verify playback/);
   const head = await tvpi.fetch(new Request(ORIGIN + catalogPath, { method: "HEAD" }), env, ctx);
   assert.equal(head.status, 200);
   assert.equal(head.headers.get("link"), '</.well-known/api-catalog>; rel="api-catalog"');
@@ -187,13 +153,13 @@ test("public discovery catalogs are readable without storage and exclude mainten
   assert.equal(denied.status, 405);
   const ard = await tvpi.fetch(new Request(ORIGIN + "/.well-known/ard.json"), env, ctx);
   assert.equal((await ard.json()).entries[0].url, ORIGIN + catalogPath);
-  for (const path of ["/llms.txt", "/llms-full.txt", "/index.md"]) {
+  for (const path of ["/llms.txt", "/llms-full.txt", "/index.md", "/robots.txt"]) {
     const response = await tvpi.fetch(new Request(ORIGIN + path), env, ctx);
     const guide = await response.text();
+    assert.ok(!/push|manifest freshness|residential refresh/i.test(guide), path + " still mentions the removed pusher");
+    if (path === "/robots.txt") continue;
     for (const resource of [...Object.keys(spec.paths), catalogPath, "/openapi.json", "/.well-known/ard.json"]) {
       assert.ok(guide.includes(ORIGIN + resource), resource);
     }
   }
-  assert.equal(calls.head, 0);
-  assert.equal(calls.get, 0);
 });
