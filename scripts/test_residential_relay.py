@@ -271,6 +271,13 @@ class ClientStats(unittest.TestCase):
         )
         self.assertEqual(rr.client_summary(stats.take_clients(), 60), "")  # taken: empty
 
+    def test_a_later_request_names_the_player(self) -> None:
+        stats = rr.EgressStats()
+        stats.master(("aaaa", "?"), "tvp2")  # e.g. via a proxy that drops the User-Agent
+        stats.add(media=1, client=("aaaa", "VLC"), slug="tvp2")
+        stats.master(("aaaa", "Other"), "tvp2")  # a known name is not replaced
+        self.assertEqual(stats.take_clients()["aaaa"].agent, "VLC")
+
     def test_clients_are_bounded(self) -> None:
         stats = rr.EgressStats()
         for n in range(rr.MAX_CLIENTS + 20):

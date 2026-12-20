@@ -222,6 +222,9 @@ async function relayResponse(request: Request, env: Env, path: string, slug: str
   });
   const range = request.headers.get("Range");
   if (range) headers.set("Range", range);
+  // Only so the relay's client log can name the player; capped, the relay reduces it further.
+  const agent = request.headers.get("User-Agent");
+  if (agent) headers.set("User-Agent", agent.slice(0, 200));
   try {
     const upstream = await env.RELAY.fetch(target, {
       method: request.method, headers, redirect: "manual",

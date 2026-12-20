@@ -395,7 +395,7 @@ def agent_name(header: str) -> str:
 
 
 def client_summary(clients: dict[str, ClientStats], seconds: int) -> str:
-    """One log line: who pulled which channel (viewers) or only asked for masters (probing)."""
+    """One log line: who pulled which channel, or only asked for masters (probing)."""
     to_mbps = 8 / seconds / 1_000_000
     parts = []
     for label, entry in sorted(clients.items()):
@@ -404,7 +404,8 @@ def client_summary(clients: dict[str, ClientStats], seconds: int) -> str:
             rate = sum(entry.media.values()) * to_mbps
             parts.append(f"{label} {entry.agent} {channels} {rate:.1f} Mb/s")
         elif entry.masters:
-            parts.append(f"{label} {entry.agent} probing {','.join(sorted(entry.masters))}")
+            asked = ",".join(sorted(entry.masters))
+            parts.append(f"{label} {entry.agent} probing {asked}")
     return f"clients {len(parts)}: " + "; ".join(parts) if parts else ""
 
 
@@ -423,7 +424,7 @@ class EgressStats:
         self._clients: dict[str, ClientStats] = {}
 
     def label(self, address: str, local: bool) -> str:
-        """Short anonymous viewer label: salted hash of the address, `lan-` when local."""
+        """Short anonymous label: salted address hash, `lan-` prefix when local."""
         digest = hashlib.sha256(self._salt + address.encode()).hexdigest()[:4]
         return f"lan-{digest}" if local else digest
 
@@ -456,6 +457,8 @@ class EgressStats:
             if len(self._clients) >= MAX_CLIENTS:
                 return None
             entry = self._clients[client[0]] = ClientStats(client[1])
+        elif entry.agent == "?" and client[1] != "?":
+            entry.agent = client[1]  # a later request names the player
         return entry
 
     def take_clients(self) -> dict[str, ClientStats]:
@@ -725,7 +728,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         return self._private_peer()
 
     def _client(self) -> tuple[str, str]:
-        """(anonymous label, short player name) for the stats; the address is never kept."""
+        """(anonymous label, player name) for the stats; the address is not kept."""
         forwarded = self.headers.get("Cf-Connecting-Ip", "").split(",")[0].strip()
         address = forwarded or self.client_address[0]
         label = self.relay.stats.label(address, self._local_peer())
@@ -858,7 +861,10 @@ word-break:break-all}}</style></head><body>
             base, master = current
             client = self._client()
             relay.stats.master(client, channel.slug)
-            print(f"[{channel.slug}] master served to {client[0]} {client[1]}", file=sys.stderr)
+            print(
+                f"[{channel.slug}] master served to {client[0]} {client[1]}",
+                file=sys.stderr,
+            )
             master = limit_variants(master, relay.max_variant_bandwidth)
             body = relay.rewrite_playlist(channel.slug, master, base, base)
             self._text(200, body, head, PLAYLIST_TYPE)
