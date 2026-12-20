@@ -81,6 +81,7 @@ PLAYLIST_TYPE = "application/vnd.apple.mpegurl"
 GZIP_MIN_BYTES = 1024
 SEGMENT_CACHE_CONTROL = "public, max-age=600"
 STATS_INTERVAL_SECONDS = 60
+MAX_CLIENTS = 64  # labels tracked per stats interval
 TOKEN_COMPONENT_RE = re.compile(r"[A-Za-z0-9_=-]{20,}")
 # Known media suffixes use the segment slot pool; anything else (playlists,
 # extensionless URLs) the small playlist pool, so a playlist can't be starved.
@@ -378,6 +379,36 @@ class EgressLimiter:
             time.sleep(debt / self.rate)
 
 
+class ClientStats:
+    """One viewer's activity in the current stats interval."""
+
+    def __init__(self, agent: str) -> None:
+        self.agent = agent
+        self.media: dict[str, int] = {}  # slug -> bytes sent
+        self.masters: dict[str, int] = {}  # slug -> master playlists served
+
+
+def agent_name(header: str) -> str:
+    """First product token of a User-Agent ("VLC/3.0.20 LibVLC/3.0.20" -> "VLC")."""
+    token = re.split(r"[\s/;(]", header.strip(), maxsplit=1)[0]
+    return re.sub(r"[^A-Za-z0-9._-]", "", token)[:20] or "?"
+
+
+def client_summary(clients: dict[str, ClientStats], seconds: int) -> str:
+    """One log line: who pulled which channel, or only asked for masters (probing)."""
+    to_mbps = 8 / seconds / 1_000_000
+    parts = []
+    for label, entry in sorted(clients.items()):
+        if entry.media:
+            channels = "+".join(sorted(entry.media))
+            rate = sum(entry.media.values()) * to_mbps
+            parts.append(f"{label} {entry.agent} {channels} {rate:.1f} Mb/s")
+        elif entry.masters:
+            asked = ",".join(sorted(entry.masters))
+            parts.append(f"{label} {entry.agent} probing {asked}")
+    return f"clients {len(parts)}: " + "; ".join(parts) if parts else ""
+
+
 class EgressStats:
     """Bytes sent to viewers, logged per interval so the cap and CDN hit rate show."""
 
@@ -387,11 +418,62 @@ class EgressStats:
         self.playlists = 0
         self.active = 0
         self.peak_active = 0
+        # Per-interval view by viewer. The salt is random per process, so a label
+        # cannot be tied to an address, nor followed across restarts.
+        self._salt = secrets.token_bytes(16)
+        self._clients: dict[str, ClientStats] = {}
 
-    def add(self, media: int = 0, playlists: int = 0) -> None:
+    def label(self, address: str, local: bool) -> str:
+        """Short anonymous label: salted address hash, `lan-` prefix when local."""
+        digest = hashlib.sha256(self._salt + address.encode()).hexdigest()[:4]
+        return f"lan-{digest}" if local else digest
+
+    def add(
+        self,
+        media: int = 0,
+        playlists: int = 0,
+        client: tuple[str, str] | None = None,
+        slug: str = "",
+    ) -> None:
         with self._lock:
             self.media += media
             self.playlists += playlists
+            if client and media and slug:
+                entry = self._client(client)
+                if entry:
+                    entry.media[slug] = entry.media.get(slug, 0) + media
+
+    def master(self, client: tuple[str, str], slug: str) -> None:
+        """A player (re)started `slug`; players that only do this are probing."""
+        with self._lock:
+            entry = self._client(client)
+            if entry:
+                entry.masters[slug] = entry.masters.get(slug, 0) + 1
+
+    def _client(self, client: tuple[str, str]) -> ClientStats | None:
+        # Caller holds the lock. Bounded, so a flood of labels can't grow it.
+        entry = self._clients.get(client[0])
+        if entry is None:
+            if len(self._clients) >= MAX_CLIENTS:
+                return None
+            entry = self._clients[client[0]] = ClientStats(client[1])
+        elif entry.agent == "?" and client[1] != "?":
+            entry.agent = client[1]  # a later request names the player
+        return entry
+
+    def take_all(self) -> tuple[int, int, int, dict[str, ClientStats]]:
+        """take_snapshot() plus the per-viewer table, under one lock (lines agree)."""
+        with self._lock:
+            snapshot = (self.media, self.playlists, self.peak_active)
+            self.media = self.playlists = 0
+            self.peak_active = self.active
+            clients, self._clients = self._clients, {}
+            return (*snapshot, clients)
+
+    def take_clients(self) -> dict[str, ClientStats]:
+        with self._lock:
+            clients, self._clients = self._clients, {}
+            return clients
 
     def transfer(self, delta: int) -> None:
         with self._lock:
@@ -654,6 +736,17 @@ class RelayHandler(BaseHTTPRequestHandler):
             return False
         return self._private_peer()
 
+    def _client(self) -> tuple[str, str]:
+        """(anonymous label, player name) for the stats; the address is not kept."""
+        # Only the loopback tunnel or proxy sets a trustworthy client address; a LAN
+        # client could otherwise forge labels and fill the per-interval table.
+        forwarded = ""
+        if self.client_address[0] in ("127.0.0.1", "::1"):
+            forwarded = self.headers.get("Cf-Connecting-Ip", "").split(",")[0].strip()
+        address = forwarded or self.client_address[0]
+        label = self.relay.stats.label(address, self._local_peer())
+        return label, agent_name(self.headers.get("User-Agent", ""))
+
     def _private_peer(self) -> bool:
         """The TCP peer is this machine or a private/link-local network."""
         try:
@@ -779,10 +872,15 @@ word-break:break-all}}</style></head><body>
                 self._text(502, "channel unavailable\n", head)
                 return
             base, master = current
-            print(f"[{channel.slug}] master served", file=sys.stderr)
+            client = self._client()
+            print(
+                f"[{channel.slug}] master served to {client[0]} {client[1]}",
+                file=sys.stderr,
+            )
             master = limit_variants(master, relay.max_variant_bandwidth)
             body = relay.rewrite_playlist(channel.slug, master, base, base)
             self._text(200, body, head, PLAYLIST_TYPE)
+            relay.stats.master(client, channel.slug)  # only once it was delivered
             return
 
         match = RELATIVE_PATH_RE.match(path_only)
@@ -970,6 +1068,7 @@ word-break:break-all}}</style></head><body>
         stats = self.relay.stats
         limiter = self.relay.limiter
         capped = not self._local_peer()  # home viewers use no upload
+        client = self._client()
         stats.transfer(+1)
         try:
             while chunk := res.read(CHUNK_BYTES):
@@ -980,7 +1079,8 @@ word-break:break-all}}</style></head><body>
                     # No refund on a failed write: sendall may have sent part of it.
                     self.wfile.write(piece)
                     copied += len(piece)
-                    stats.add(media=len(piece))  # per write: interval logs stay true
+                    # per write: interval logs stay true
+                    stats.add(media=len(piece), client=client, slug=slug)
         except (OSError, http.client.HTTPException):
             self.close_connection = True  # headers already sent; just drop it
             return
@@ -1037,7 +1137,7 @@ def start_relay(
     def report() -> None:
         while True:
             time.sleep(STATS_INTERVAL_SECONDS)
-            media, playlists, peak = relay.stats.take_snapshot()
+            media, playlists, peak, clients = relay.stats.take_all()
             if media or playlists:
                 to_mbps = 8 / STATS_INTERVAL_SECONDS / 1_000_000
                 print(
@@ -1046,6 +1146,8 @@ def start_relay(
                     f"peak {peak} transfers",
                     file=sys.stderr,
                 )
+                if summary := client_summary(clients, STATS_INTERVAL_SECONDS):
+                    print(summary, file=sys.stderr)
 
     threading.Thread(target=warm_up, daemon=True).start()
     threading.Thread(target=report, daemon=True).start()

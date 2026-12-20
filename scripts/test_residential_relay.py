@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import contextlib
 import gzip
+import hashlib
 import io
 import os
 import sys
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -233,6 +235,93 @@ class Egress(unittest.TestCase):
         self.assertNotIn("mid.m3u8", lowest_only)
         self.assertNotIn("hd-iframe", lowest_only)  # I-frame entries capped too
         self.assertIn("low-iframe", lowest_only)
+
+
+class ClientStats(unittest.TestCase):
+    @staticmethod
+    def salted(salt: bytes) -> rr.EgressStats:
+        stats = rr.EgressStats()
+        stats._salt = salt  # fixed, so the expected labels are deterministic
+        return stats
+
+    def test_label_is_a_salted_hash_of_the_address(self) -> None:
+        stats = self.salted(b"s" * 16)
+        label = stats.label("203.0.113.7", local=False)
+        expected = hashlib.sha256(b"s" * 16 + b"203.0.113.7").hexdigest()[:4]
+        self.assertEqual(label, expected)
+        self.assertEqual(label, stats.label("203.0.113.7", local=False))
+        self.assertEqual(stats.label("192.168.1.5", local=True)[:4], "lan-")
+        # The tables hold labels only: the address is nowhere in the state.
+        stats.master((label, "VLC"), "tvp2")
+        self.assertNotIn("203.0.113.7", repr(vars(stats)))
+        self.assertNotIn("203.0.113.7", repr(vars(stats.take_clients()[label])))
+
+    def test_label_changes_with_the_salt(self) -> None:
+        first, second = self.salted(b"a" * 16), self.salted(b"b" * 16)
+        self.assertNotEqual(
+            first.label("198.51.100.1", local=False),
+            second.label("198.51.100.1", local=False),
+        )
+
+    def test_a_forged_forwarded_address_is_ignored_off_loopback(self) -> None:
+        stats = self.salted(b"s" * 16)
+        relay = types.SimpleNamespace(stats=stats)
+
+        def client(peer: str) -> tuple[str, str]:
+            handler = types.SimpleNamespace(
+                headers={"Cf-Connecting-Ip": "203.0.113.7", "User-Agent": "VLC/3"},
+                client_address=(peer, 5000),
+                relay=relay,
+                _local_peer=lambda: False,
+            )
+            return rr.RelayHandler._client(cast(Any, handler))
+
+        self.assertEqual(client("127.0.0.1")[0], stats.label("203.0.113.7", False))
+        self.assertEqual(client("::1")[0], stats.label("203.0.113.7", False))
+        self.assertEqual(client("192.168.1.9")[0], stats.label("192.168.1.9", False))
+
+    def test_take_all_hands_out_both_views_at_once(self) -> None:
+        stats = rr.EgressStats()
+        stats.master(("aaaa", "VLC"), "tvp2")
+        stats.add(media=10, playlists=2, client=("aaaa", "VLC"), slug="tvp2")
+        media, playlists, peak, clients = stats.take_all()
+        self.assertEqual((media, playlists, peak), (10, 2, 0))
+        self.assertEqual(clients["aaaa"].media, {"tvp2": 10})
+        self.assertEqual(stats.take_all(), (0, 0, 0, {}))
+
+    def test_agent_name_keeps_only_a_safe_product_token(self) -> None:
+        self.assertEqual(rr.agent_name("VLC/3.0.20 LibVLC/3.0.20"), "VLC")
+        self.assertEqual(rr.agent_name("Mozilla/5.0 (Windows NT 10.0)"), "Mozilla")
+        self.assertEqual(rr.agent_name("Lavf/60.16.100"), "Lavf")
+        self.assertEqual(rr.agent_name(""), "?")
+        self.assertEqual(rr.agent_name("<script>x/1"), "scriptx")
+        self.assertEqual(len(rr.agent_name("A" * 200)), 20)
+
+    def test_summary_separates_viewers_from_probing(self) -> None:
+        stats = rr.EgressStats()
+        viewer, prober = ("aaaa", "VLC"), ("bbbb", "Jellyfin")
+        stats.master(viewer, "tvp2")
+        stats.add(media=7_500_000, client=viewer, slug="tvp2")  # 1 Mb/s over 60 s
+        for slug in ("tvp1", "tvpinfo", "tvp1"):
+            stats.master(prober, slug)
+        line = rr.client_summary(stats.take_clients(), 60)
+        self.assertEqual(
+            line, "clients 2: aaaa VLC tvp2 1.0 Mb/s; bbbb Jellyfin probing tvp1,tvpinfo"
+        )
+        self.assertEqual(rr.client_summary(stats.take_clients(), 60), "")  # taken: empty
+
+    def test_a_later_request_names_the_player(self) -> None:
+        stats = rr.EgressStats()
+        stats.master(("aaaa", "?"), "tvp2")  # e.g. via a proxy that drops the User-Agent
+        stats.add(media=1, client=("aaaa", "VLC"), slug="tvp2")
+        stats.master(("aaaa", "Other"), "tvp2")  # a known name is not replaced
+        self.assertEqual(stats.take_clients()["aaaa"].agent, "VLC")
+
+    def test_clients_are_bounded(self) -> None:
+        stats = rr.EgressStats()
+        for n in range(rr.MAX_CLIENTS + 20):
+            stats.master((f"{n:04x}", "x"), "tvp1")
+        self.assertEqual(len(stats.take_clients()), rr.MAX_CLIENTS)
 
 
 class Rewrite(unittest.TestCase):
@@ -730,6 +819,27 @@ class Handler(RelayServerCase):
         self.assertEqual(media, len(b"\x00\x01segment"))
         self.assertGreater(playlists, 0)
         self.assertEqual(peak, 1)
+
+    def test_clients_seen_through_the_tunnel_headers(self) -> None:
+        tunnel = {"Cf-Connecting-Ip": "203.0.113.7", "User-Agent": "VLC/3.0.20 LibVLC/3.0.20"}
+        self.get("/tvpinfo.m3u8", tunnel)
+        resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
+        self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s", tunnel)
+        for _ in range(100):
+            if self.relay.stats.active == 0:
+                break
+            time.sleep(0.01)
+        self.get("/tvpinfo.m3u8")  # direct from this machine: a "lan-" label
+        clients = self.relay.stats.take_clients()
+        remote = self.relay.stats.label("203.0.113.7", local=False)
+        self.assertEqual(clients[remote].agent, "VLC")
+        self.assertEqual(clients[remote].media, {"tvpinfo": len(b"\x00\x01segment")})
+        self.assertEqual(clients[remote].masters, {"tvpinfo": 1})
+        lan = [label for label in clients if label.startswith("lan-")]
+        self.assertEqual(len(lan), 1)
+        self.assertEqual(clients[lan[0]].media, {})
+        # Nothing keeps the address itself.
+        self.assertNotIn("203.0.113.7", repr(vars(self.relay.stats)))
 
     def test_busy_relay_answers_503_but_playlists_pass(self) -> None:
         self.get("/tvpinfo.m3u8")

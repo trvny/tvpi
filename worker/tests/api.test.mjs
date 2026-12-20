@@ -83,6 +83,24 @@ test("private relay serves master, nested playlists, URI attributes and media on
   assert.equal(requests.length, 4);
 });
 
+test("the viewer's address and player name reach the relay for its client log", async () => {
+  const { env } = environment();
+  const seen = [];
+  env.RELAY = { async fetch(url, init) {
+    seen.push(init.headers);
+    return new Response("#EXTM3U\n", { headers: { "content-type": "application/vnd.apple.mpegurl" } });
+  }};
+  await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8", {
+    headers: { "User-Agent": "VLC/3.0.20 LibVLC/3.0.20" + "x".repeat(300), "CF-Connecting-IP": "203.0.113.7" },
+  }), env, ctx);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].get("cf-connecting-ip"), "203.0.113.7");
+  assert.ok(seen[0].get("user-agent").startsWith("VLC/3.0.20 LibVLC/3.0.20"));
+  assert.ok(seen[0].get("user-agent").length <= 200);
+  await tvpi.fetch(new Request(ORIGIN + "/tvp1.m3u8"), env, ctx);
+  assert.equal(seen[1].get("user-agent"), null, "no agent, none invented");
+});
+
 test("unknown media paths do not reach private relay; writes are rejected", async () => {
   const { env } = environment();
   env.RELAY = { fetch() { assert.fail("unexpected relay fetch"); } };
