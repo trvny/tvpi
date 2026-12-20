@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import contextlib
 import gzip
+import hashlib
 import io
 import os
 import sys
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -236,19 +238,56 @@ class Egress(unittest.TestCase):
 
 
 class ClientStats(unittest.TestCase):
-    def test_label_is_anonymous_and_stable_within_a_run(self) -> None:
+    @staticmethod
+    def salted(salt: bytes) -> rr.EgressStats:
         stats = rr.EgressStats()
-        label = stats.label("203.0.113.7", local=False)
-        self.assertEqual(label, stats.label("203.0.113.7", local=False))
-        self.assertNotEqual(label, stats.label("203.0.113.8", local=False))
-        self.assertRegex(label, r"^[0-9a-f]{4}$")
-        self.assertNotIn("203", label)
-        self.assertTrue(stats.label("192.168.1.5", local=True).startswith("lan-"))
+        stats._salt = salt  # fixed, so the expected labels are deterministic
+        return stats
 
-    def test_label_changes_with_the_per_run_salt(self) -> None:
-        first, second = rr.EgressStats(), rr.EgressStats()
-        labels = {s.label(f"198.51.100.{n}", local=False) for s in (first, second) for n in range(40)}
-        self.assertGreater(len(labels), 40)  # two salts: the same addresses get other labels
+    def test_label_is_a_salted_hash_of_the_address(self) -> None:
+        stats = self.salted(b"s" * 16)
+        label = stats.label("203.0.113.7", local=False)
+        expected = hashlib.sha256(b"s" * 16 + b"203.0.113.7").hexdigest()[:4]
+        self.assertEqual(label, expected)
+        self.assertEqual(label, stats.label("203.0.113.7", local=False))
+        self.assertEqual(stats.label("192.168.1.5", local=True)[:4], "lan-")
+        # The tables hold labels only: the address is nowhere in the state.
+        stats.master((label, "VLC"), "tvp2")
+        self.assertNotIn("203.0.113.7", repr(vars(stats)))
+        self.assertNotIn("203.0.113.7", repr(vars(stats.take_clients()[label])))
+
+    def test_label_changes_with_the_salt(self) -> None:
+        first, second = self.salted(b"a" * 16), self.salted(b"b" * 16)
+        self.assertNotEqual(
+            first.label("198.51.100.1", local=False),
+            second.label("198.51.100.1", local=False),
+        )
+
+    def test_a_forged_forwarded_address_is_ignored_off_loopback(self) -> None:
+        stats = self.salted(b"s" * 16)
+        relay = types.SimpleNamespace(stats=stats)
+
+        def client(peer: str) -> tuple[str, str]:
+            handler = types.SimpleNamespace(
+                headers={"Cf-Connecting-Ip": "203.0.113.7", "User-Agent": "VLC/3"},
+                client_address=(peer, 5000),
+                relay=relay,
+                _local_peer=lambda: False,
+            )
+            return rr.RelayHandler._client(cast(Any, handler))
+
+        self.assertEqual(client("127.0.0.1")[0], stats.label("203.0.113.7", False))
+        self.assertEqual(client("::1")[0], stats.label("203.0.113.7", False))
+        self.assertEqual(client("192.168.1.9")[0], stats.label("192.168.1.9", False))
+
+    def test_take_all_hands_out_both_views_at_once(self) -> None:
+        stats = rr.EgressStats()
+        stats.master(("aaaa", "VLC"), "tvp2")
+        stats.add(media=10, playlists=2, client=("aaaa", "VLC"), slug="tvp2")
+        media, playlists, peak, clients = stats.take_all()
+        self.assertEqual((media, playlists, peak), (10, 2, 0))
+        self.assertEqual(clients["aaaa"].media, {"tvp2": 10})
+        self.assertEqual(stats.take_all(), (0, 0, 0, {}))
 
     def test_agent_name_keeps_only_a_safe_product_token(self) -> None:
         self.assertEqual(rr.agent_name("VLC/3.0.20 LibVLC/3.0.20"), "VLC")

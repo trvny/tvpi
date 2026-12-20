@@ -461,6 +461,15 @@ class EgressStats:
             entry.agent = client[1]  # a later request names the player
         return entry
 
+    def take_all(self) -> tuple[int, int, int, dict[str, ClientStats]]:
+        """take_snapshot() plus the per-viewer table, under one lock (lines agree)."""
+        with self._lock:
+            snapshot = (self.media, self.playlists, self.peak_active)
+            self.media = self.playlists = 0
+            self.peak_active = self.active
+            clients, self._clients = self._clients, {}
+            return (*snapshot, clients)
+
     def take_clients(self) -> dict[str, ClientStats]:
         with self._lock:
             clients, self._clients = self._clients, {}
@@ -729,7 +738,11 @@ class RelayHandler(BaseHTTPRequestHandler):
 
     def _client(self) -> tuple[str, str]:
         """(anonymous label, player name) for the stats; the address is not kept."""
-        forwarded = self.headers.get("Cf-Connecting-Ip", "").split(",")[0].strip()
+        # Only the loopback tunnel or proxy sets a trustworthy client address; a LAN
+        # client could otherwise forge labels and fill the per-interval table.
+        forwarded = ""
+        if self.client_address[0] in ("127.0.0.1", "::1"):
+            forwarded = self.headers.get("Cf-Connecting-Ip", "").split(",")[0].strip()
         address = forwarded or self.client_address[0]
         label = self.relay.stats.label(address, self._local_peer())
         return label, agent_name(self.headers.get("User-Agent", ""))
@@ -860,7 +873,6 @@ word-break:break-all}}</style></head><body>
                 return
             base, master = current
             client = self._client()
-            relay.stats.master(client, channel.slug)
             print(
                 f"[{channel.slug}] master served to {client[0]} {client[1]}",
                 file=sys.stderr,
@@ -868,6 +880,7 @@ word-break:break-all}}</style></head><body>
             master = limit_variants(master, relay.max_variant_bandwidth)
             body = relay.rewrite_playlist(channel.slug, master, base, base)
             self._text(200, body, head, PLAYLIST_TYPE)
+            relay.stats.master(client, channel.slug)  # only once it was delivered
             return
 
         match = RELATIVE_PATH_RE.match(path_only)
@@ -1124,8 +1137,7 @@ def start_relay(
     def report() -> None:
         while True:
             time.sleep(STATS_INTERVAL_SECONDS)
-            media, playlists, peak = relay.stats.take_snapshot()
-            clients = relay.stats.take_clients()
+            media, playlists, peak, clients = relay.stats.take_all()
             if media or playlists:
                 to_mbps = 8 / STATS_INTERVAL_SECONDS / 1_000_000
                 print(
