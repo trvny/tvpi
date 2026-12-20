@@ -160,6 +160,15 @@ segmenty z `/p/` (200 z `Content-Length`) idą z
 CDN na hoście tunelu, która pomija `.m3u8` i respektuje nagłówki z originu,
 obsługuje wtedy powtórki bez domowego uploadu.
 
+Co minutę, gdy ktoś ogląda, relay dopisuje do logu linię `egress ...`, a pod nią
+`clients N: ...`: kto pobierał które kanały (etykieta, nazwa odtwarzacza,
+kanały, Mb/s) albo tylko `probing` (odtwarzacz, który pobrał mastery, ale żadnego
+segmentu, np. IPTV wczytujące całą playlistę). Etykieta to 4 znaki skrótu
+adresu z solą losową dla danego uruchomienia (`lan-` przed nią dla widzów
+z sieci lokalnej), więc adres nie trafia do logu ani do pamięci, a po restarcie
+etykiety są inne. Nazwa odtwarzacza to pierwszy token `User-Agent`. Wpis `master served to
+<etykieta> <odtwarzacz>` w logu jest tego samego rodzaju.
+
 Gdy TVP przeniesie kanał pod nowe id produktu (tak było z TVP Sport), relay
 przestaje go rozwiązywać i raz na 10 minut szuka nowego id po nazwie na liście
 `vod.tvp.pl/api/products/lives`. Nowe id zapamiętuje dopiero wtedy, gdy kanał

@@ -235,6 +235,49 @@ class Egress(unittest.TestCase):
         self.assertIn("low-iframe", lowest_only)
 
 
+class ClientStats(unittest.TestCase):
+    def test_label_is_anonymous_and_stable_within_a_run(self) -> None:
+        stats = rr.EgressStats()
+        label = stats.label("203.0.113.7", local=False)
+        self.assertEqual(label, stats.label("203.0.113.7", local=False))
+        self.assertNotEqual(label, stats.label("203.0.113.8", local=False))
+        self.assertRegex(label, r"^[0-9a-f]{4}$")
+        self.assertNotIn("203", label)
+        self.assertTrue(stats.label("192.168.1.5", local=True).startswith("lan-"))
+
+    def test_label_changes_with_the_per_run_salt(self) -> None:
+        first, second = rr.EgressStats(), rr.EgressStats()
+        labels = {s.label(f"198.51.100.{n}", local=False) for s in (first, second) for n in range(40)}
+        self.assertGreater(len(labels), 40)  # two salts: the same addresses get other labels
+
+    def test_agent_name_keeps_only_a_safe_product_token(self) -> None:
+        self.assertEqual(rr.agent_name("VLC/3.0.20 LibVLC/3.0.20"), "VLC")
+        self.assertEqual(rr.agent_name("Mozilla/5.0 (Windows NT 10.0)"), "Mozilla")
+        self.assertEqual(rr.agent_name("Lavf/60.16.100"), "Lavf")
+        self.assertEqual(rr.agent_name(""), "?")
+        self.assertEqual(rr.agent_name("<script>x/1"), "scriptx")
+        self.assertEqual(len(rr.agent_name("A" * 200)), 20)
+
+    def test_summary_separates_viewers_from_probing(self) -> None:
+        stats = rr.EgressStats()
+        viewer, prober = ("aaaa", "VLC"), ("bbbb", "Jellyfin")
+        stats.master(viewer, "tvp2")
+        stats.add(media=7_500_000, client=viewer, slug="tvp2")  # 1 Mb/s over 60 s
+        for slug in ("tvp1", "tvpinfo", "tvp1"):
+            stats.master(prober, slug)
+        line = rr.client_summary(stats.take_clients(), 60)
+        self.assertEqual(
+            line, "clients 2: aaaa VLC tvp2 1.0 Mb/s; bbbb Jellyfin probing tvp1,tvpinfo"
+        )
+        self.assertEqual(rr.client_summary(stats.take_clients(), 60), "")  # taken: empty
+
+    def test_clients_are_bounded(self) -> None:
+        stats = rr.EgressStats()
+        for n in range(rr.MAX_CLIENTS + 20):
+            stats.master((f"{n:04x}", "x"), "tvp1")
+        self.assertEqual(len(stats.take_clients()), rr.MAX_CLIENTS)
+
+
 class Rewrite(unittest.TestCase):
     def test_nested_media_playlist_uris_are_relative_to_its_directory(self) -> None:
         relay, _ = make_relay([BASE_A])
@@ -730,6 +773,27 @@ class Handler(RelayServerCase):
         self.assertEqual(media, len(b"\x00\x01segment"))
         self.assertGreater(playlists, 0)
         self.assertEqual(peak, 1)
+
+    def test_clients_seen_through_the_tunnel_headers(self) -> None:
+        tunnel = {"Cf-Connecting-Ip": "203.0.113.7", "User-Agent": "VLC/3.0.20 LibVLC/3.0.20"}
+        self.get("/tvpinfo.m3u8", tunnel)
+        resolved(self.relay.channels["tvpinfo"], stale_base=BASE_A)  # -> TOKEN_B
+        self.get("/tvpinfo/p/segments/1/video-2/seg_1.m4s", tunnel)
+        for _ in range(100):
+            if self.relay.stats.active == 0:
+                break
+            time.sleep(0.01)
+        self.get("/tvpinfo.m3u8")  # direct from this machine: a "lan-" label
+        clients = self.relay.stats.take_clients()
+        remote = self.relay.stats.label("203.0.113.7", local=False)
+        self.assertEqual(clients[remote].agent, "VLC")
+        self.assertEqual(clients[remote].media, {"tvpinfo": len(b"\x00\x01segment")})
+        self.assertEqual(clients[remote].masters, {"tvpinfo": 1})
+        lan = [label for label in clients if label.startswith("lan-")]
+        self.assertEqual(len(lan), 1)
+        self.assertEqual(clients[lan[0]].media, {})
+        # Nothing keeps the address itself.
+        self.assertNotIn("203.0.113.7", repr(vars(self.relay.stats)))
 
     def test_busy_relay_answers_503_but_playlists_pass(self) -> None:
         self.get("/tvpinfo.m3u8")
