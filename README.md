@@ -7,26 +7,12 @@
 
 > ## ⚠️ Bieżący stan: działa dla wszystkich tylko przy włączonym laptopie opiekuna
 >
-> **Adresy Workera poniżej grają u każdego tylko wtedy, gdy laptop opiekuna
-> uruchamia [relay](#relay)**, i tylko dla kilku widzów naraz (całość idzie
-> przez jeden domowy upload). Gdy laptop jest wyłączony, kanały zwracają 503:
-> nie ma żadnych zapasowych źródeł.
+> - Adresy Workera poniżej grają u każdego tylko wtedy, gdy laptop opiekuna uruchamia [relay](#relay), i tylko dla kilku widzów naraz (całość idzie przez jeden domowy upload). Przy wyłączonym laptopie kanały zwracają 503: nie ma zapasowych źródeł.
+> - TVP zwraca `GEOIP_FILTER_FAILED` (403) dla infrastruktury spoza Polski, więc GitHub Actions i Cloudflare nie mogą pobrać streamów żadnego kanału.
+> - Podpisane adresy TVP działają tylko z IP, które je pobrało; żądanie z obcego IP unieważnia token dla wszystkich. Dlatego relay sam pobiera streamy z polskiego łącza domowego i przekazuje widzom całe wideo. Adres własnego relaya trzymaj dla siebie.
+> - CDN TVP dopuszcza w CORS tylko origin `https://vod.tvp.pl`, więc bez relaya przeglądarki nie odtworzą streamów. Relay wysyła `Access-Control-Allow-Origin: *`.
 >
-> - TVP zwraca `GEOIP_FILTER_FAILED` (403) dla infrastruktury spoza Polski, więc
->   GitHub Actions i Cloudflare nie mogą pobrać streamów żadnego kanału.
-> - Podpisane adresy TVP działają tylko z IP, które je pobrało; żądanie z obcego
->   IP unieważnia token dla wszystkich. Dlatego relay sam pobiera streamy z
->   polskiego łącza domowego i przekazuje widzom całe wideo. Adres własnego
->   relaya trzymaj dla siebie.
-> - CDN TVP dopuszcza w CORS tylko origin `https://vod.tvp.pl`, więc bez relaya
->   przeglądarki nie odtworzą streamów. Relay wysyła
->   `Access-Control-Allow-Origin: *`.
->
-> Własną kopię daje [paczka do samodzielnego uruchomienia](#oglądanie-z-własnego-łącza-domowego)
-> na własnym polskim łączu domowym (bez konta i bez Workera) albo pełna
-> konfiguracja z Workerem (zobacz [Konfiguracja](#konfiguracja)). Wspólny
-> runner 24/7 ([issue #15](https://github.com/trvny/tvpi/issues/15)) musiałby,
-> tak jak relay, przekazywać też samo wideo.
+> Własna kopia: [paczka do samodzielnego uruchomienia](#oglądanie-z-własnego-łącza-domowego) na własnym polskim łączu domowym (bez konta i bez Workera) albo pełna konfiguracja z Workerem (zobacz [Konfiguracja](#konfiguracja)). Wspólny runner 24/7 ([issue #15](https://github.com/trvny/tvpi/issues/15)) musiałby, tak jak relay, przekazywać też samo wideo.
 
 ---
 
@@ -36,42 +22,22 @@
 
 Pobierz paczkę dla swojego systemu i uruchom ją na komputerze podłączonym do **polskiego łącza domowego**:
 
-1. **Windows x64:** rozpakuj `tvpi-windows-x64.zip` i kliknij dwa razy
-   `tvpi.exe` (za pierwszym razem SmartScreen: „Więcej informacji” ->
-   „Uruchom mimo to”, potem zgoda na dostęp do sieci). **Linux x64/arm64**
-   (glibc 2.35+, np. Ubuntu 22.04+): rozpakuj archiwum i uruchom `./tvpi`.
-2. Otworzy się strona z linkami (sama się odświeża; link publiczny pojawia
-   się po kilku sekundach); otwórz z niej `playlist.m3u` w VLC, Kodi albo
-   innej aplikacji IPTV, która przyjmuje adres playlisty.
+1. **Windows x64:** rozpakuj `tvpi-windows-x64.zip` i kliknij dwa razy `tvpi.exe` (za pierwszym razem SmartScreen: „Więcej informacji” -> „Uruchom mimo to”, potem zgoda na dostęp do sieci). **Linux x64/arm64** (glibc 2.35+, np. Ubuntu 22.04+, Debian 12+): rozpakuj `tvpi-linux-x64.tar.gz` / `tvpi-linux-arm64.tar.gz` i uruchom `./tvpi`.
+2. W przeglądarce otwiera się strona z linkami (odświeża się co 15 s; link publiczny pojawia się po kilku sekundach). Otwórz z niej `playlist.m3u` w VLC, Kodi albo innej aplikacji IPTV, która przyjmuje adres playlisty.
 
-Dostajesz trzy adresy z tymi samymi kanałami: `http://127.0.0.1:8787` (ten
-komputer), `http://<jego IP w sieci lokalnej>:8787` (urządzenia w domu) i
-publiczny link `https://<losowy>.trycloudflare.com` z
-[quick tunnelu Cloudflare](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
-(dołączony `cloudflared`, bez konta; Cloudflare przeznacza quick tunnele do
-testów i developmentu). Link publiczny zmienia się przy każdym starcie i
-ogląda każdy, kto go ma; widzowie przez niego dzielą limit 10 Mb/s uploadu
-(`--max-mbps`), widzowie w domu nie mają limitu. `--no-public` zostawia tylko
-sieć domową. Zamknięcie okna wyłącza wszystko. Paczka to [relay](#relay)
-(`scripts/tvpi_selfhost.py`) zbudowany PyInstallerem.
+Trzy adresy z tymi samymi kanałami: `http://127.0.0.1:8787` (ten komputer), `http://<jego IP w sieci lokalnej>:8787` (urządzenia w domu) i publiczny link `https://<losowy>.trycloudflare.com` z [quick tunnelu Cloudflare](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) (dołączony `cloudflared`, bez konta; Cloudflare przeznacza quick tunnele do testów i developmentu). Link publiczny zmienia się przy każdym starcie i ogląda każdy, kto go ma; widzowie przez niego dzielą limit 10 Mb/s uploadu (`--max-mbps`), widzowie w domu nie mają limitu. `--no-public` zostawia tylko sieć domową. Flagi: `--port 8787`, `--max-mbps 10` (0 = bez limitu), `--no-public`, `--no-browser`, `--cloudflared <ścieżka>`. Zamknięcie okna wyłącza wszystko. Połączenia spoza sieci prywatnych są odrzucane (przychodzą przez tunel). Paczka to [relay](#relay) (`scripts/tvpi_selfhost.py`) zbudowany PyInstallerem.
 
 ---
 
 ## Zbiorcza playlista
 
-Kanały TVP jako playlista M3U. Playlista Workera zawiera stabilne endpointy
-`.m3u8` dla każdego kanału. To endpointy opiekuna projektu: przed dodaniem ich
-do odtwarzacza przeczytaj stan powyżej.
+Kanały TVP jako playlista M3U. Playlista Workera zawiera stabilne endpointy `.m3u8` dla każdego kanału. To endpointy opiekuna projektu: przed dodaniem ich do odtwarzacza przeczytaj stan powyżej.
 
 | Źródło | Bazowy URL | Stan |
 |--------|------------|------|
 | **Cloudflare Worker** [`playlist.m3u`](https://tvpi.bartek.lol/playlist.m3u) | `https://tvpi.bartek.lol` | działa, gdy działa relay |
 
-> TVP podpisuje każdy adres HLS krótkotrwałym tokenem. Endpointy Workera są
-> stałe: master playlista jest pobierana z relaya przy każdym otwarciu kanału,
-> więc token jest świeży. Dawne źródła (pliki Raw z GitHub Actions, push
-> manifestów do D1 i R2) usunięto: tokeny są wiązane z IP, więc takie kopie nie
-> grały nikomu poza opiekunem.
+> TVP podpisuje każdy adres HLS krótkotrwałym tokenem. Endpointy Workera są stałe: master playlista jest pobierana z relaya przy każdym otwarciu kanału, więc token jest świeży. Zapasowych kopii nie ma: tokeny są wiązane z IP, więc takie kopie nie grałyby nikomu poza opiekunem.
 
 ## Kanały
 
@@ -87,25 +53,26 @@ do odtwarzacza przeczytaj stan powyżej.
 | <img src="https://www.google.com/s2/favicons?domain=historia.tvp.pl&sz=64" width="32" height="32"> | **TVP Historia** | [m3u8](https://tvpi.bartek.lol/tvphistoria.m3u8) | [![status](https://img.shields.io/website?url=https%3A%2F%2Ftvpi.bartek.lol%2Ftvphistoria.m3u&up_message=online&down_message=offline&label=&logo=cloudflareworkers&logoColor=white)](https://tvpi.bartek.lol/tvphistoria.m3u) |
 | <img src="https://www.google.com/s2/favicons?domain=tvp.pl&sz=64" width="25" height="25"> | **TVP Muzyka i Koncerty** | [m3u8](https://tvpi.bartek.lol/tvpmuzyka.m3u8) | [![status](https://img.shields.io/website?url=https%3A%2F%2Ftvpi.bartek.lol%2Ftvpmuzyka.m3u&up_message=online&down_message=offline&label=&logo=cloudflareworkers&logoColor=white)](https://tvpi.bartek.lol/tvpmuzyka.m3u) |
 
-Badge **Stan** odpytuje endpoint Workera na żywo. „Online” znaczy, że Worker
-odpowiada, a nie że stream u Ciebie zagra.
+Badge **Stan** odpytuje endpoint Workera na żywo. „Online” znaczy, że Worker odpowiada, a nie że stream u Ciebie zagra.
 
-Linki Workera są endpointami `.m3u8` (master playlista z relaya). Gdy relay nie
-odpowiada, zwracają **503** z `Retry-After: 10`, bez przekierowań i bez starych
-manifestów. Zwykłe playlisty `.m3u` dla pojedynczych kanałów istnieją pod tymi
-samymi ścieżkami dla odtwarzaczy preferujących playlistę zagnieżdżoną.
+Endpointy Workera (GET/HEAD):
+
+| Ścieżka | Co serwuje |
+|---------|------------|
+| `/`, `/playlist.m3u` | zbiorcza stabilna playlista M3U ze wszystkimi kanałami |
+| `/<slug>.m3u8` | master playlista z relaya; 503 z `Retry-After: 10`, gdy relay nie odpowiada, bez przekierowań i bez starych manifestów |
+| `/<slug>.m3u` | stabilna playlista jednego kanału pod tą samą ścieżką, dla odtwarzaczy preferujących playlistę zagnieżdżoną |
+| `/<slug>/p/*`, `/<slug>/x/*` | warianty, segmenty, klucze - trasy bez skryptu prosto do tunelu relaya |
+| `/api/channels` | katalog kanałów w JSON |
+| `/robots.txt`, `/index.md`, `/llms.txt`, `/llms-full.txt`, `/openapi.json`, `/.well-known/api-catalog`, `/.well-known/ard.json` | dokumenty discovery |
 
 ## Jak to działa
 
 [![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=fff&style=flat)](https://www.python.org/)
-1. Komputer na polskim łączu domowym uruchamia relay (`scripts/residential_relay.py`;
-   rozwiązywanie streamów TVP jest w `scripts/tvp_hls.py`) oraz tunel Cloudflare
-   `tvpi-relay`.
-2. Odtwarzacz otwiera `https://tvpi.bartek.lol/<slug>.m3u8`. Worker pobiera
-   master z relaya przez prywatny binding `RELAY`, a relay bierze świeży,
-   podpisany adres z API TVP.
-3. Warianty, segmenty i klucze (`/<slug>/p/*`, `/<slug>/x/*`) idą z tego samego
-   hosta prosto do relaya, z pominięciem Workera.
+
+1. Komputer na polskim łączu domowym uruchamia relay (`scripts/residential_relay.py`; rozwiązywanie streamów TVP jest w `scripts/tvp_hls.py`) oraz tunel Cloudflare `tvpi-relay`.
+2. Odtwarzacz otwiera `https://tvpi.bartek.lol/<slug>.m3u8`. Worker pobiera master z relaya przez prywatny binding `RELAY`, a relay bierze świeży, podpisany adres z API TVP.
+3. Warianty, segmenty i klucze (`/<slug>/p/*`, `/<slug>/x/*`) idą z tego samego hosta prosto do relaya, z pominięciem Workera.
 
 ```
 Odtwarzacz IPTV
@@ -117,97 +84,54 @@ Worker (tvpi.bartek.lol, tylko master) ──► relay (binding RELAY) ──►
 Odtwarzacz ──► /<slug>/p/…  ──► trasa bez skryptu + Cache Rule ──► tunel tvpi-relay
 ```
 
-Worker nie rozwiązuje tokenów i nie ma magazynu danych: serwuje katalog,
-playlisty M3U, dokumenty discovery oraz masterowie z relaya.
+Worker nie rozwiązuje tokenów i nie ma magazynu danych: serwuje katalog, playlisty M3U, dokumenty discovery oraz mastery z relaya.
 
 ### Relay
 
-`scripts/residential_relay.py` działa na domowym komputerze i
-przepuszcza przez to łącze każdą playlistę i segment, więc widzowie
-skierowani do relaya nie łączą się z tvp.pl i nie mogą spalić tokenów.
-Publiczne adresy relaya nie zawierają tokenów (`/<slug>.m3u8`,
-`/<slug>/p/<ścieżka>`, `/<slug>/x/<id>`); pobierane jest tylko
-`https://*.tvp.pl` (oraz `https://*.cdn.emitel.pl`, skąd gra TVP Sport), a przekierowania z upstreamu nie są wykonywane. Wszystko jest pod jednym hostem `https://tvpi.bartek.lol`, bez przekierowań na
-drugi. Master (`/<slug>.m3u8`) idzie przez Workera i jego binding `RELAY` (VPC
-Service, loopback 8787). Warianty, segmenty i klucze (`/<slug>/p/*`,
-`/<slug>/x/*`) omijają Workera: host ma w Cloudflare CNAME na tunel
-`tvpi-relay` (ingress `tvpi.bartek.lol` → `http://127.0.0.1:8787`), a trasy
-Workers bez skryptu dla tych ścieżek wyłączają Workera (Cache Rule cache'uje
-segmenty). Dzięki temu media nie liczą się do dziennego limitu requestów
-Workers (cache hit też się liczy, więc samo cache'owanie w Workerze nie
-pomaga). Trasy bez skryptu istnieją tylko w Cloudflare, nie w
-`wrangler.jsonc`: nowy kanał wymaga dwóch tras (`tvpi.bartek.lol/<slug>/p/*`
-i `/<slug>/x/*`) dodanych ręcznie. Ustaw `TVPI_RELAY_PUBLIC_ORIGIN=https://tvpi.bartek.lol`
-albo zostaw puste. Adresy zapisane przez starszy relay Worker przepisuje na
-host główny. Gdy relay jest wyłączony, kanały zwracają 503. Każdy widz to
-1,5–8,4 Mb/s uploadu, zależnie od wariantu wybranego przez odtwarzacz (TVP
-Info: 1080p to 8,4 Mb/s). `TVPI_RELAY_MAX_MBPS` ogranicza łączny strumień do
-wszystkich zdalnych widzów (domyślnie bez limitu; widzowie z loopbacka lub
-sieci lokalnej bez nagłówka `Cf-Connecting-Ip` lub `X-TVPI-Remote: 1` nie zużywają uploadu i nie mają
-limitu); odtwarzacze schodzą wtedy na niższą jakość, zamiast zapychać domowe
-łącze. Bez `TVPI_RELAY_PUBLIC_ORIGIN` adresy wewnątrz playlist HLS są
-względne wobec katalogu głównego, więc jeden relay obsługuje każdą nazwę hosta,
-której używają widzowie; `/playlist.m3u` zawiera wszystkie kanały jako
-bezwzględne adresy zbudowane z hosta, którego użył widz, a `/` to prosta
-strona stanu. W spakowanym launcherze połączenia spoza sieci prywatnych są
-odrzucane (przychodzą przez tunel). `TVPI_RELAY_MAX_VARIANT_KBPS` ukrywa
-warianty powyżej danego bitrate (domyślnie wszystkie; najniższy wariant
-zostaje zawsze, nawet ponad limitem), a `TVPI_RELAY_MAX_STREAMS` ogranicza
-równoległe przesyłanie segmentów (domyślnie 24; playlisty mają osobną pulę 8). Pełne
-segmenty z `/p/` (200 z `Content-Length`) idą z
-`Cache-Control: public, max-age=600`, wszystko inne z `no-store`. Reguła cache
-CDN na hoście tunelu, która pomija `.m3u8` i respektuje nagłówki z originu,
-obsługuje wtedy powtórki bez domowego uploadu.
+`scripts/residential_relay.py` działa na domowym komputerze i przepuszcza przez to łącze każdą playlistę i segment, więc widzowie skierowani do relaya nie łączą się z tvp.pl i nie mogą spalić tokenów. Publiczne adresy relaya nie zawierają tokenów (`/<slug>.m3u8`, `/<slug>/p/<ścieżka>`, `/<slug>/x/<id>`); pobierane jest tylko `https://*.tvp.pl` (oraz `https://*.cdn.emitel.pl`, skąd gra TVP Sport), a przekierowania z upstreamu są wykonywane najwyżej dwa razy i tylko na hosty z allowlisty (Emitel odpowiada 307 na segmenty TVP Sport). Wszystko jest pod jednym hostem `https://tvpi.bartek.lol`, bez przekierowań na drugi.
 
-Co minutę, gdy ktoś ogląda, relay dopisuje do logu linię `egress ...`, a pod nią
-`clients N: ...`: kto pobierał które kanały (etykieta, nazwa odtwarzacza,
-kanały, Mb/s) albo tylko `probing` (odtwarzacz, który pobrał mastery, ale żadnego
-segmentu, np. IPTV wczytujące całą playlistę). Etykieta to 4 znaki skrótu
-adresu z solą losową dla danego uruchomienia (`lan-` przed nią dla widzów
-z sieci lokalnej), więc adres nie trafia do logu ani do pamięci, a po restarcie
-etykiety są inne. Nazwa odtwarzacza to pierwszy token `User-Agent`. Wpis `master served to
-<etykieta> <odtwarzacz>` w logu jest tego samego rodzaju.
+Master (`/<slug>.m3u8`) idzie przez Workera i jego binding `RELAY` (VPC Service, loopback 8787). Warianty, segmenty i klucze (`/<slug>/p/*`, `/<slug>/x/*`) omijają Workera: host ma w Cloudflare CNAME na tunel `tvpi-relay` (ingress `tvpi.bartek.lol` -> `http://127.0.0.1:8787`), a trasy Workers bez skryptu dla tych ścieżek wyłączają Workera (Cache Rule cache'uje segmenty). Dzięki temu media nie liczą się do dziennego limitu requestów Workers (cache hit też się liczy, więc samo cache'owanie w Workerze nie pomaga). Trasy bez skryptu istnieją tylko w Cloudflare, nie w `wrangler.jsonc`: nowy kanał wymaga dwóch tras (`tvpi.bartek.lol/<slug>/p/*` i `/<slug>/x/*`) dodanych ręcznie. Adresy zapisane przez starszy relay Worker przepisuje na host główny. Gdy relay jest wyłączony, kanały zwracają 503.
 
-Gdy TVP przeniesie kanał pod nowe id produktu (tak było z TVP Sport), relay
-przestaje go rozwiązywać i raz na 10 minut szuka nowego id po nazwie na liście
-`vod.tvp.pl/api/products/lives`. Nowe id zapamiętuje dopiero wtedy, gdy kanał
-faktycznie się z nim rozwiąże (`LIVE_TITLES` w `scripts/tvp_hls.py`).
+Każdy widz to 1,5-8,4 Mb/s uploadu, zależnie od wariantu wybranego przez odtwarzacz (TVP Info: 1080p to 8,4 Mb/s).
+
+| Zmienna | Domyślnie | Działanie |
+|---------|-----------|-----------|
+| `TVPI_RELAY_PUBLIC_ORIGIN` | brak | bezwzględny origin wpisywany w playlisty HLS; ustaw `https://tvpi.bartek.lol` albo zostaw puste. Puste = adresy względne wobec katalogu głównego, więc jeden relay obsługuje każdą nazwę hosta, której używają widzowie; `/playlist.m3u` podaje wtedy wszystkie kanały jako bezwzględne adresy zbudowane z hosta, którego użył widz |
+| `TVPI_RELAY_HOST` | `127.0.0.1` | adres nasłuchu |
+| `TVPI_RELAY_PORT` | `8787` | port nasłuchu; za Workerem zmiana hosta lub portu oznacza też zmianę `RELAY_PRIVATE_ORIGIN` w `worker/src/entry.ts` (redeploy) i ingressu tunelu |
+| `TVPI_RELAY_MAX_MBPS` | `0` (bez limitu) | ogranicza łączny strumień do wszystkich zdalnych widzów; odtwarzacze schodzą na niższą jakość, zamiast zapychać domowy upload. Widzowie z loopbacka lub sieci lokalnej bez nagłówka `Cf-Connecting-Ip` lub `X-TVPI-Remote: 1` nie zużywają uploadu i nie mają limitu |
+| `TVPI_RELAY_MAX_VARIANT_KBPS` | `0` (wszystkie) | ukrywa warianty powyżej tego bitrate; najniższy wariant zostaje zawsze, nawet ponad limitem |
+| `TVPI_RELAY_MAX_STREAMS` | `24` | równoległe przesyłanie segmentów z upstreamu; playlisty mają osobną pulę 8 |
+
+Własne `/` (strona stanu), `/playlist.m3u` i `/healthz` (200 `ok`) relay serwuje na swoim adresie nasłuchu, np. `http://127.0.0.1:8787/healthz`; `tvpi.bartek.lol` nie ma `/healthz`.
+
+Pełne segmenty z `/p/` (200 z `Content-Length`) idą z `Cache-Control: public, max-age=600`, wszystko inne z `no-store`. Reguła cache CDN na hoście tunelu, która pomija `.m3u8` i respektuje nagłówki z originu, obsługuje wtedy powtórki bez domowego uploadu.
+
+Logi: co minutę, gdy ktoś ogląda, relay dopisuje linię `egress ...`, a pod nią `clients N: ...` - kto pobierał które kanały (etykieta, nazwa odtwarzacza, kanały, Mb/s) albo tylko `probing` (odtwarzacz, który pobrał mastery, ale żadnego segmentu, np. IPTV wczytujące całą playlistę). Etykieta to 4 znaki skrótu adresu z solą losową dla danego uruchomienia (`lan-` przed nią dla widzów z sieci lokalnej), więc adres nie trafia do logu ani do pamięci, a po restarcie etykiety są inne. Nazwa odtwarzacza to pierwszy token `User-Agent`. Wpis `master served to <etykieta> <odtwarzacz>` w logu jest tego samego rodzaju.
+
+Gdy TVP przenosi kanał pod nowe id produktu (tak jest z TVP Sport), relay przestaje go rozwiązywać i szuka nowego id po nazwie w `https://vod.tvp.pl/api/products/lives?platform=BROWSER` (lista cache'owana 10 min; nieudane pobranie jest ponawiane po 60 s). Nowe id zostaje zapamiętane dopiero wtedy, gdy kanał faktycznie się z nim rozwiąże (`LIVE_TITLES` w `scripts/tvp_hls.py`).
 
 ## Konfiguracja
+
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=fff&style=flat-square)](https://www.typescriptlang.org/)
 
-Potrzebne jest konto Cloudflare i komputer na **polskim łączu domowym**, włączony
-zawsze wtedy, gdy chcesz oglądać.
+Potrzebne jest konto Cloudflare i komputer na **polskim łączu domowym**, włączony zawsze wtedy, gdy chcesz oglądać.
 
 1. Zrób fork repozytorium.
-2. Wpisz swoje account ID w `worker/wrangler.jsonc`, ustaw `routes` na swój host
-   i `WORKER_ORIGIN` w `worker/src/entry.ts` na adres swojego Workera
-   (korzystają z niego katalog `/api/channels` i strony opisowe). Potem w
-   katalogu `worker/` (Wrangler jest lokalną zależnością deweloperską; wymaga
-   Node.js 22.12 lub nowszego):
+2. Wpisz swoje account ID w `worker/wrangler.jsonc`, ustaw `routes` na swój host i `WORKER_ORIGIN` w `worker/src/entry.ts` na adres swojego Workera (korzystają z niego katalog `/api/channels` i strony opisowe). Potem w katalogu `worker/` (Wrangler jest lokalną zależnością deweloperską; wymaga Node.js 22.12 lub nowszego):
 
    ```sh
    npm ci
    npx wrangler deploy
    ```
 
-3. Na komputerze domowym uruchom relay: `python3 scripts/residential_relay.py`
-   (Python 3.10+; w Windows zwykle `py -3`) ze zmienną
-   `TVPI_RELAY_PUBLIC_ORIGIN=https://<twój-host>`, oraz tunel Cloudflare do jego
-   portu 8787.
-4. W Cloudflare: binding VPC `RELAY` do tego tunelu (`vpc_services` w
-   `wrangler.jsonc`), CNAME hosta na tunel i trasy bez skryptu
-   `<host>/<slug>/p/*` oraz `<host>/<slug>/x/*` dla każdego kanału. Szczegóły:
-   [Relay](#relay).
+3. Na komputerze domowym uruchom relay: `python3 scripts/residential_relay.py` (Python 3.10+; w Windows zwykle `py -3`) ze zmienną `TVPI_RELAY_PUBLIC_ORIGIN=https://<twój-host>`, oraz tunel Cloudflare do jego portu 8787.
+4. W Cloudflare: binding VPC `RELAY` do tego tunelu (`vpc_services` w `wrangler.jsonc`), CNAME hosta na tunel i trasy bez skryptu `<host>/<slug>/p/*` oraz `<host>/<slug>/x/*` dla każdego kanału. Szczegóły: [Relay](#relay).
 5. Dodaj `https://<twój-worker>/playlist.m3u` do odtwarzacza.
 
 ## Uwagi
 
-- Logotypy w tabeli są faviconami stron kanałów pobieranymi podczas renderowania.
-  Badge **Stan** odpytuje Workera przez shields.io i może odświeżać się z
-  opóźnieniem z powodu cache.
-- Tokeny TVP są krótkotrwałe i związane z IP, więc nie ma zapasowych kopii: gdy
-  relay jest wyłączony, kanały zwracają 503.
+- Logotypy w tabeli to favicony stron kanałów pobierane podczas renderowania. Badge **Stan** odpytuje Workera przez shields.io i może odświeżać się z opóźnieniem z powodu cache.
 
 ## [Licencja](LICENSE)
 
