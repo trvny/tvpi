@@ -96,12 +96,14 @@ Each viewer costs 1.5-8.4 Mb/s of upload, depending on the variant the player pi
 
 | Env var | Default | Effect |
 |---------|---------|--------|
-| `TVPI_RELAY_PUBLIC_ORIGIN` | none | absolute origin written into HLS playlists; set `https://tvpi.bartek.lol` or leave empty. Empty = root-relative URIs, so one relay serves any host name viewers use; `/playlist.m3u` then lists all channels as absolute addresses built from the host the viewer used, and `/` is a small status page (`/healthz` returns 200 `ok`) |
+| `TVPI_RELAY_PUBLIC_ORIGIN` | none | absolute origin written into HLS playlists; set `https://tvpi.bartek.lol` or leave empty. Empty = root-relative URIs, so one relay serves any host name viewers use; `/playlist.m3u` then lists all channels as absolute addresses built from the host the viewer used |
 | `TVPI_RELAY_HOST` | `127.0.0.1` | bind address |
-| `TVPI_RELAY_PORT` | `8787` | bind port |
+| `TVPI_RELAY_PORT` | `8787` | bind port; behind the Worker, changing host or port also means changing `RELAY_PRIVATE_ORIGIN` in `worker/src/entry.ts` (redeploy) and the tunnel ingress |
 | `TVPI_RELAY_MAX_MBPS` | `0` (no cap) | caps the combined stream to all remote viewers; players drop to a lower quality instead of saturating the home upload. Loopback/LAN viewers without a `Cf-Connecting-Ip` or `X-TVPI-Remote: 1` header use no upload and are never capped |
 | `TVPI_RELAY_MAX_VARIANT_KBPS` | `0` (keep all) | hides variants above this bitrate; the lowest variant always stays, even above the limit |
 | `TVPI_RELAY_MAX_STREAMS` | `24` | concurrent upstream segment transfers; playlists have a separate pool of 8 |
+
+The relay's own `/` (status page), `/playlist.m3u` and `/healthz` (200 `ok`) answer on its bind address, e.g. `http://127.0.0.1:8787/healthz`; `tvpi.bartek.lol` has no `/healthz`.
 
 Full segments from `/p/` (200 with `Content-Length`) go out with `Cache-Control: public, max-age=600`, everything else with `no-store`; a CDN cache rule on the tunnel host that skips `.m3u8` and respects origin headers then serves repeats without home upload.
 
